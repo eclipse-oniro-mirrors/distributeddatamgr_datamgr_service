@@ -24,7 +24,6 @@
 #include <variant>
 #include <vector>
 
-#include "pixel_map.h"
 #include "unified_data.h"
 #include "want.h"
 namespace OHOS::UDMF {
@@ -161,19 +160,8 @@ AuthBuildStatus EncodePixelMap(const std::shared_ptr<Media::PixelMap> &pixels, J
         output = nullptr;
         return AuthBuildStatus::SUCCESS;
     }
-    auto bytes = pixels->GetByteCount();
-    if (bytes < 0) {
-        return AuthBuildStatus::INVALID_DATA;
-    }
-    if (static_cast<size_t>(bytes) > DRAG_AUTH_MAX_CONTENT_BYTES) {
-        output = { { "kind", "pixelmap-tlv" }, { "value", Json::binary(std::vector<uint8_t>{}) } };
-        return AuthBuildStatus::SUCCESS;
-    }
-    std::vector<uint8_t> encoded;
-    if (!pixels->EncodeTlv(encoded)) {
-        return AuthBuildStatus::INVALID_DATA;
-    }
-    output = { { "kind", "pixelmap-tlv" }, { "value", Json::binary(encoded) } };
+    // Preserve the image type without serializing pixel data into the authorization event.
+    output = { { "kind", "pixelmap-tlv" }, { "value", Json::binary(std::vector<uint8_t>{}) } };
     return AuthBuildStatus::SUCCESS;
 }
 

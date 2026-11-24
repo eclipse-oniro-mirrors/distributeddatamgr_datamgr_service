@@ -100,7 +100,6 @@ ohos_source_set("udmf_server") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
     "init:libbegetutil",
     "ipc:ipc_core",
     "json:nlohmann_json_static",
@@ -125,7 +124,6 @@ ohos_source_set("udmf_server") {
       "security_guard/drag_auth_event_encoder.cpp",
     ]
     deps += [ "${data_service_path}/adapter/security_guard:distributeddata_security_guard" ]
-    external_deps += [ "image_framework:image_native" ]
   }
 
   if (udmf_dlp_part_enabled) {
