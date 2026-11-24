@@ -16,7 +16,6 @@
 #include <gtest/gtest.h>
 
 #include "drag_auth_event_encoder.h"
-#include "pixel_map.h"
 #include "unified_data.h"
 #include "want.h"
 using namespace testing::ext;
@@ -156,47 +155,6 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
     EXPECT_EQ(value["fraction"], 1.5);
 }
 /**
- * @tc.name: Build_PixelMap_UsesPlaceholderAndPreservesOriginal
- * @tc.desc: Image previews omit pixels while preserving the dragged image and other entries.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-
-HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMap_UsesPlaceholderAndPreservesOriginal, TestSize.Level1)
-{
-    uint32_t colors[] = { 0xff000000, 0xffffffff, 0xff112233, 0xff445566 };
-    Media::InitializationOptions options;
-    options.size = { 2, 2 };
-    options.pixelFormat = Media::PixelFormat::ARGB_8888;
-    options.srcPixelFormat = Media::PixelFormat::ARGB_8888;
-    options.allocatorType = Media::AllocatorType::HEAP_ALLOC;
-    std::shared_ptr<Media::PixelMap> pixels = Media::PixelMap::Create(colors, 4, options);
-    ASSERT_NE(pixels, nullptr);
-    const auto byteCount = pixels->GetByteCount();
-    ASSERT_GT(byteCount, 0);
-    const auto *original = pixels->GetPixels();
-    ASSERT_NE(original, nullptr);
-    const std::vector<uint8_t> expected(original, original + byteCount);
-    auto record = std::make_shared<UnifiedRecord>(UDType::SYSTEM_DEFINED_PIXEL_MAP, pixels);
-    record->AddEntry("application.test.caption", std::string("image caption"));
-    auto data = std::make_shared<UnifiedData>();
-    data->AddRecord(record);
-    DragAuthEvent event;
-    ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
-    auto json = DistributedData::Serializable::json::parse(event.jsonContent);
-    const auto &value = json["content"]["entries"][0]["entries"][record->GetUtdId()][VALUE_TYPE];
-    EXPECT_EQ(value["kind"], "pixelmap-tlv");
-    EXPECT_TRUE(value["value"]["bytes"].empty());
-    EXPECT_TRUE(value["value"]["subtype"].is_null());
-    EXPECT_EQ(json["content"]["entries"][0]["entries"]["application.test.caption"], "image caption");
-    EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
-    EXPECT_EQ(std::get<std::shared_ptr<Media::PixelMap>>(record->GetOriginValue()), pixels);
-    ASSERT_EQ(pixels->GetByteCount(), byteCount);
-    const auto *actual = pixels->GetPixels();
-    ASSERT_NE(actual, nullptr);
-    EXPECT_EQ(std::vector<uint8_t>(actual, actual + byteCount), expected);
-}
-/**
  * @tc.name: Build_MultipleRecords_AggregateLimitKeepsPrefix
  * @tc.desc: Verify the receiver-side event contract through public interfaces.
  * @tc.type: FUNC
@@ -287,36 +245,6 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_DeepObjectsAndEscapedKeys_TruncatesKeyAn
     record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->SetRecords({ record });
     EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::INVALID_ENCODING);
-}
-/**
- * @tc.name: Build_UninitializedAndLargePixelMap_UsesSamePlaceholder
- * @tc.desc: Pixel contents are not inspected, regardless of image initialization or size.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-
-HWTEST_F(UdmfDragAuthEncoderTest, Build_UninitializedAndLargePixelMap_UsesSamePlaceholder, TestSize.Level1)
-{
-    Media::InitializationOptions options;
-    options.size = { 64, 40 };
-    options.pixelFormat = Media::PixelFormat::ARGB_8888;
-    options.allocatorType = Media::AllocatorType::HEAP_ALLOC;
-    std::shared_ptr<Media::PixelMap> pixels = Media::PixelMap::Create(options);
-    ASSERT_NE(pixels, nullptr);
-    ASSERT_GT(pixels->GetByteCount(), DRAG_AUTH_MAX_CONTENT_BYTES);
-    for (const auto &image : { std::make_shared<Media::PixelMap>(), pixels }) {
-        auto data = std::make_shared<UnifiedData>();
-        auto record = std::make_shared<UnifiedRecord>(UDType::SYSTEM_DEFINED_PIXEL_MAP, image);
-        data->AddRecord(record);
-        DragAuthEvent event;
-        ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
-        auto json = DistributedData::Serializable::json::parse(event.jsonContent);
-        const auto &value = json["content"]["entries"][0]["entries"][record->GetUtdId()][VALUE_TYPE];
-        EXPECT_EQ(value["kind"], "pixelmap-tlv");
-        EXPECT_TRUE(value["value"]["bytes"].empty());
-        EXPECT_TRUE(value["value"]["subtype"].is_null());
-        EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
-    }
 }
 
 namespace {

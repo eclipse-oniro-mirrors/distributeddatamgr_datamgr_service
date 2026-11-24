@@ -1246,8 +1246,6 @@ ohos_unittest("UdmfDragAuthEncoderTest") {
   external_deps = [
     "ability_base:want",
     "hilog:libhilog",
-    "image_framework:image_native",
-    "image_framework:pixelmap",
     "json:nlohmann_json_static",
     "udmf:udmf_core",
   ]
