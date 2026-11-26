@@ -34,9 +34,11 @@ ohos_unittest("DataFabricAddressServiceTest") {
   ]
 
   sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_callback_proxy.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_impl.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_stub.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
     "../../mock/access_token_mock.cpp",
     "data_fabric_address_callback_proxy_test.cpp",
     "data_fabric_address_service_impl_test.cpp",
@@ -65,7 +67,6 @@ ohos_unittest("DataFabricAddressServiceTest") {
     "kv_store:datamgr_common",
     "location:lbsservice_common",
     "location:locator_sdk",
-    "preferences:native_preferences",
     "samgr:samgr_proxy",
   ]
 
@@ -89,6 +90,8 @@ ohos_unittest("DataFabricAddressNavigationTest") {
   ]
 
   sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/navigation_common_utils.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/navigation_manager.cpp",
     "data_fabric_address_navigation_test.cpp",
@@ -111,7 +114,6 @@ ohos_unittest("DataFabricAddressNavigationTest") {
     "kv_store:datamgr_common",
     "location:lbsservice_common",
     "location:locator_sdk",
-    "preferences:native_preferences",
   ]
 
   cflags = [
@@ -138,6 +140,8 @@ ohos_unittest("DataFabricAddressNavigationDataCollectTest") {
   ]
 
   sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_live_view_monitor.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_passive_location_handler.cpp",
     "data_fabric_address_data_collect_test.cpp",
@@ -160,7 +164,6 @@ ohos_unittest("DataFabricAddressNavigationDataCollectTest") {
     "ipc:ipc_core",
     "ipc:ipc_single",
     "kv_store:datamgr_common",
-    "preferences:native_preferences",
   ]
 
   cflags = [
@@ -189,6 +192,8 @@ ohos_unittest("DataFabricAddressNavigationDistanceTest") {
   ]
 
   sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/navigation_common_utils.cpp",
     "data_fabric_address_navigation_distance_test.cpp",
     "mocks/location/location_mock.cpp",
@@ -208,7 +213,6 @@ ohos_unittest("DataFabricAddressNavigationDistanceTest") {
     "ipc:ipc_core",
     "ipc:ipc_single",
     "kv_store:datamgr_common",
-    "preferences:native_preferences",
   ]
 
   cflags = [

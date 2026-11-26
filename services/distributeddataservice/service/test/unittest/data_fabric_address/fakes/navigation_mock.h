@@ -33,6 +33,8 @@ void SetUnsubscribeNavigationManagerResult(int32_t result);
 int32_t GetSubscribeActionCount();
 int32_t GetLastSubscribeAction();
 int32_t GetUnsubscribeManagerCallCount();
+void SetLocatorHadSubscription(bool hadSubscription);
+int32_t GetLocatorRemovedCount();
 
 void ResetNavigationCommonUtilsMock();
 void SetGetDistanceResult(bool result, double distance);

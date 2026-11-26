@@ -32,9 +32,12 @@ using namespace DistributedData;
 const int32_t ON_REMOTE_OBJECT_FAILED_CODE = -1;
 const int32_t LOCATION_NO_POWER_TIME_INTERVAL = 1;
 const int32_t LOCATION_NO_POWER_DISTANCE_INTERVAL = 10;
-// The report keeps the first and the last waypoint plus at most 64 middle waypoints, so collecting
-// twice that number is enough and bounds the buffer of a navigation which never receives an end event.
-constexpr size_t MAX_COLLECTED_WAYPOINT_COUNT = 128;
+// Keep 64 middle waypoints, split evenly between the trip start and end.
+constexpr size_t MAX_REPORT_WAYPOINT_COUNT = 64;
+constexpr size_t START_WINDOW_COUNT = MAX_REPORT_WAYPOINT_COUNT / 2;
+constexpr size_t END_WINDOW_COUNT = MAX_REPORT_WAYPOINT_COUNT - START_WINDOW_COUNT;
+static_assert(START_WINDOW_COUNT + END_WINDOW_COUNT == MAX_REPORT_WAYPOINT_COUNT);
+constexpr size_t MAX_COLLECTED_WAYPOINT_COUNT = MAX_REPORT_WAYPOINT_COUNT + 2;
 
 NavigationPassiveLocationHandler &NavigationPassiveLocationHandler::GetInstance()
 {
@@ -153,13 +156,12 @@ void NavigationPassiveLocationHandler::AddWaypoints(const Waypoint &waypoint)
     std::lock_guard<std::mutex> lock(waypointsMutex_);
     waypoints_.push_back(waypoint);
     if (waypoints_.size() > MAX_COLLECTED_WAYPOINT_COUNT) {
-        // The first waypoint is the trip start and the last one is the trip end, so only the oldest
-        // middle waypoint is dropped.
-        waypoints_.erase(waypoints_.begin() + 1);
-        ZLOGW("The collected waypoints exceed %{public}zu, drop the oldest middle waypoint.",
+        // Drop the oldest end-side point, keep the start-side and end-side windows.
+        waypoints_.erase(waypoints_.begin() + START_WINDOW_COUNT + 1);
+        ZLOGD("The collected waypoints exceed %{public}zu, drop the oldest end-side waypoint.",
             MAX_COLLECTED_WAYPOINT_COUNT);
     }
-    ZLOGI("AddWaypoints current size:%{public}zu", waypoints_.size());
+    ZLOGD("AddWaypoints current size:%{public}zu", waypoints_.size());
 }
 
 void NavigationPassiveLocationHandler::ReadWaypoints(std::vector<Waypoint> &waypoints)
@@ -232,11 +234,12 @@ void PassiveLocatingCallback::OnErrorReport(const int errorCode)
 
 void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::LocationPoint &point)
 {
-    ZLOGI("HandlePassiveLocation enter.");
+    ZLOGD("HandlePassiveLocation enter.");
     if (!NavigationLiveViewMonitor::GetInstance().HasActiveNavigation()) {
         ZLOGD("There is no navigation in progress, ignore the passive location.");
         return;
     }
+    ZLOGD("Passive location report latitude=%{private}.6f, longitude=%{private}.6f", point.latitude, point.longitude);
     double distanceFromHome = 0.0;
     double distanceFromCompany = 0.0;
     if (!NavigationCommonUtil::GetDistance(point, NavigationLiveViewMonitor::GetInstance().GetHomePoint(),
@@ -245,8 +248,8 @@ void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::Loc
         ZLOGE("Failed to get the distance from current location to home or company.");
         return;
     }
-    if (distanceFromHome >= DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE &&
-        distanceFromCompany >= DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE) {
+    if (distanceFromHome > DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE &&
+        distanceFromCompany > DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE) {
         ZLOGE("The distance from current location to home and company all are greater than %{public}f, "
             "the location data is invalid.", DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE);
         return;

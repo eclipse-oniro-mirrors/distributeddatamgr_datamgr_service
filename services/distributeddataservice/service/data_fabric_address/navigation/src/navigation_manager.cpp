@@ -100,6 +100,17 @@ int32_t NavigationManager::UnsubscribeNavigationManager()
     return NativePreferences::RUN_OK;
 }
 
+bool NavigationManager::OnLocatorRemoved()
+{
+    ZLOGI("OnLocatorRemoved enter.");
+    std::unique_lock<std::mutex> lock(mutex_);
+    WaitForStableState(lock);
+    // The location client recovers itself, only report the active subscription for DFX.
+    const bool hadSubscription = state_ == State::SUBSCRIBED;
+    ZLOGI("OnLocatorRemoved exit, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
+    return hadSubscription;
+}
+
 int32_t NavigationManager::DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
     const NativePreferences::LocationPoint &companyPoint,
     const sptr<NativePreferences::IDataFabricAddressCallback> &callback)

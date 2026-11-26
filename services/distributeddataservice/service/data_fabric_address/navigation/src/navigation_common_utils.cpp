@@ -104,7 +104,7 @@ bool NavigationCommonUtil::IsDistanceLessThan(const NativePreferences::LocationP
     if (!GetDistance(startPoint, endPoint, distance)) {
         return false;
     }
-    return distance < threshold;
+    return distance <= threshold;
 }
 
 bool NavigationCommonUtil::Gcj02ToWgs84(const NativePreferences::LocationPoint& gcj02Point,

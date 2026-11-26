@@ -27,6 +27,8 @@ int32_t g_unsubscribeResult = 0;
 int32_t g_unsubscribeManagerCount = 0;
 std::vector<int32_t> g_subscribeActions;
 std::function<void()> g_subscribeActionHook;
+bool g_locatorHadSubscription = false;
+int32_t g_locatorRemovedCount = 0;
 } // namespace
 
 namespace OHOS {
@@ -55,6 +57,12 @@ int32_t NavigationManager::UnsubscribeNavigationManager()
     g_unsubscribeManagerCount++;
     return g_unsubscribeResult;
 }
+
+bool NavigationManager::OnLocatorRemoved()
+{
+    g_locatorRemovedCount++;
+    return g_locatorHadSubscription;
+}
 } // End of namespace DataFabricAddress
 
 namespace DataFabricAddressTest {
@@ -66,6 +74,8 @@ void ResetNavigationManagerMock()
     g_unsubscribeManagerCount = 0;
     g_subscribeActions.clear();
     g_subscribeActionHook = nullptr;
+    g_locatorHadSubscription = false;
+    g_locatorRemovedCount = 0;
 }
 
 void SetSubscribeNavigationManagerResult(int32_t result)
@@ -99,6 +109,16 @@ int32_t GetLastSubscribeAction()
 int32_t GetUnsubscribeManagerCallCount()
 {
     return g_unsubscribeManagerCount;
+}
+
+void SetLocatorHadSubscription(bool hadSubscription)
+{
+    g_locatorHadSubscription = hadSubscription;
+}
+
+int32_t GetLocatorRemovedCount()
+{
+    return g_locatorRemovedCount;
 }
 } // End of namespace DataFabricAddressTest
 } // End of namespace OHOS

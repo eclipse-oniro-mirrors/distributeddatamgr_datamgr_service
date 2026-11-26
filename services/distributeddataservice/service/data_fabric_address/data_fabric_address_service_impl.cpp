@@ -81,6 +81,13 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityRe
     ZLOGI("OnSystemAbilityRemoved enter, systemAbilityId=%{public}d", systemAbilityId);
     if (systemAbilityId == LOCATION_LOCATOR_SA_ID) {
         isInited_ = false;
+        // The location client recovers itself, report the active subscription for DFX.
+        bool hadSubscription = NavigationManager::GetInstance().OnLocatorRemoved();
+        if (hadSubscription) {
+            RADAR_REPORT(NOTIFICATION_EVENT, LOCATOR_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
+                LOCATOR_SA_REMOVED);
+        }
+        ZLOGI("Locator dependency removed, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
     }
     return RUN_OK;
 }
@@ -104,17 +111,7 @@ int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& i
     }
 
     ActionType actionType = inputParams.locationInfo.actionType;
-    if (actionType == ActionType::UPDATE) {
-        // The SA may have restarted and lost the subscription state, re-establish it before the update.
-        int32_t subRet = NavigationManager::GetInstance().SubscribeNavigationManager(ActionType::SUBSCRIPTION,
-            prepared.homePoint, prepared.companyPoint, prepared.callback);
-        if (subRet != RUN_OK) {
-            ZLOGE("Failed to re-establish the subscription state.");
-            RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE",
-                NAVIGATION_SUBSCRIBE_FAILED);
-            return subRet;
-        }
-    }
+    // The update action only refreshes the reference points, not the subscription.
     int32_t status = NavigationManager::GetInstance().SubscribeNavigationManager(
         actionType, prepared.homePoint, prepared.companyPoint, prepared.callback);
     if (status != RUN_OK && actionType == ActionType::SUBSCRIPTION && !prepared.hasCachedParams) {
@@ -132,7 +129,15 @@ DataFabricAddressServiceImpl::PreparedSubscription DataFabricAddressServiceImpl:
     const DataFabricAddressParams& inputParams, const sptr<IDataFabricAddressCallback>& callback)
 {
     PreparedSubscription prepared;
-    if (!factory_.IsInited()) {
+    const bool isUpdate = inputParams.locationInfo.actionType == ActionType::UPDATE;
+    // An update without a cached subscription is rejected before the initialization gate.
+    if (isUpdate && subscribeCacheMap_.empty()) {
+        ZLOGE("The update action requires an existing subscription.");
+        prepared.status = ABNORMAL_OPERATION_EXCEPTION;
+        prepared.errorCode = UPDATE_WITHOUT_SUBSCRIPTION;
+        return prepared;
+    }
+    if (!isUpdate && !factory_.IsInited()) {
         ZLOGE("System ability not initialized.");
         prepared.status = INTERNAL_EXCEPTION;
         prepared.errorCode = SYSTEM_ABILITY_NOT_INITED;
@@ -268,14 +273,12 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
     {
         std::lock_guard<std::mutex> lock(subscribersMutex_);
         if (!factory_.IsInited()) {
-            ZLOGE("System ability not initialized.");
-            result = INTERNAL_EXCEPTION;
-            errorCode = SYSTEM_ABILITY_NOT_INITED;
-        } else {
-            result = RemoveCallback(inputParams, callbackObject, deathRecipient, removed);
-            if (result != RUN_OK) {
-                errorCode = REMOVE_CALLBACK_FAILED;
-            }
+            // The locator is not required to tear the subscription down.
+            ZLOGW("Unsubscribe before the locator is inited, tear the subscription down anyway.");
+        }
+        result = RemoveCallback(inputParams, callbackObject, deathRecipient, removed);
+        if (result != RUN_OK) {
+            errorCode = REMOVE_CALLBACK_FAILED;
         }
     }
     if (result != RUN_OK) {
@@ -386,7 +389,8 @@ int32_t DataFabricAddressServiceImpl::ObtainWgs84ReferencePoints(const Reference
         ZLOGI("The input home point coordinate system is gcj02.");
         NativePreferences::LocationPoint homePointGcj02 = homePointInfo.locationPoint;
         if (!NavigationCommonUtil::Gcj02ToWgs84(homePointGcj02, homePoint)) {
-            ZLOGE("The input home reference point coordinate system transform failed.");
+            ZLOGE("The input home reference point coordinate system transform failed, the input latitude="
+                "%{private}.6f, longitude=%{private}.6f", homePointGcj02.latitude, homePointGcj02.longitude);
             return NativePreferences::INTERNAL_EXCEPTION;
         }
     }
@@ -396,7 +400,8 @@ int32_t DataFabricAddressServiceImpl::ObtainWgs84ReferencePoints(const Reference
         ZLOGI("The input company point coordinate system is gcj02.");
         NativePreferences::LocationPoint companyPointGcj02 = companyPointInfo.locationPoint;
         if (!NavigationCommonUtil::Gcj02ToWgs84(companyPointGcj02, companyPoint)) {
-            ZLOGE("The input company reference point coordinate system transform failed.");
+            ZLOGE("The input company reference point coordinate system transform failed, the input latitude="
+                "%{private}.6f, longitude=%{private}.6f", companyPointGcj02.latitude, companyPointGcj02.longitude);
             return NativePreferences::INTERNAL_EXCEPTION;
         }
     }
@@ -407,7 +412,7 @@ int32_t DataFabricAddressServiceImpl::IsSupportedCommuteDistance(const NativePre
     const NativePreferences::LocationPoint& companyPoint)
 {
     ZLOGI("IsSupportedCommuteDistance enter.");
-    // Calculate whether the distance reaches the minimum supported distance
+    // The commute scenario requires the home-company distance to be greater than the minimum.
     double distance = 0.0;
     if (!NavigationCommonUtil::GetDistance(homePoint, companyPoint, distance)) {
         ZLOGE("Failed to get distance.");
@@ -415,11 +420,14 @@ int32_t DataFabricAddressServiceImpl::IsSupportedCommuteDistance(const NativePre
     }
 
     double minSupportedDistance = DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE;
-    if (distance < minSupportedDistance) {
-        ZLOGE("The distance between home and the company is too short, This operation is not supported.");
-        return NativePreferences::ABNORMAL_OPERATION_EXCEPTION;
+    if (distance > minSupportedDistance) {
+        return NativePreferences::RUN_OK;
     }
-    return NativePreferences::RUN_OK;
+    ZLOGE("The distance between home and the company is too short, this operation is not supported, the input home"
+        " latitude=%{private}.6f, longitude=%{private}.6f, company latitude=%{private}.6f, longitude=%{private}.6f"
+        ", distance=%{private}.2f", homePoint.latitude, homePoint.longitude, companyPoint.latitude,
+        companyPoint.longitude, distance);
+    return NativePreferences::ABNORMAL_OPERATION_EXCEPTION;
 }
 
 void DataFabricAddressServiceImpl::DeathRecipientListener::OnRemoteDied(const wptr<IRemoteObject> &remote)

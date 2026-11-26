@@ -32,9 +32,11 @@ ohos_source_set("data_fabric_address_service") {
     debug = false
   }
   sources = [
+    "data_fabric_address_api_helper.cpp",
     "data_fabric_address_callback_proxy.cpp",
     "data_fabric_address_service_impl.cpp",
     "data_fabric_address_service_stub.cpp",
+    "data_fabric_address_types.cpp",
     "navigation/src/data_collect/navigation_live_view_monitor.cpp",
     "navigation/src/data_collect/navigation_passive_location_handler.cpp",
     "navigation/src/navigation_common_utils.cpp",
@@ -71,7 +73,6 @@ ohos_source_set("data_fabric_address_service") {
     "kv_store:datamgr_common",
     "location:locator_sdk",
     "location:lbsservice_common",
-    "preferences:native_preferences",
     "samgr:samgr_proxy",
   ]
 
