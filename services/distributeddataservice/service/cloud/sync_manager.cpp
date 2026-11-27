@@ -38,9 +38,13 @@
 #include "screen/screen_manager.h"
 #include "sync_config.h"
 #include "sync_strategies/network_sync_strategy.h"
+#include "thermal_state/thermal_state_monitor.h"
 #include "user_delegate.h"
 #include "utils/anonymous.h"
 namespace OHOS::CloudData {
+namespace {
+constexpr const char *THERMAL_STATE_KEY = "CLOUD_THERMAL_SYNC_STATE";
+}
 using namespace DistributedData;
 using namespace DistributedDataDfx;
 using namespace DistributedKv;
@@ -148,13 +152,14 @@ void SyncManager::SyncInfo::SetFullSync(bool isFullSync)
     isFullSync_ = isFullSync;
 }
 
-void SyncManager::SyncInfo::SetError(int32_t code) const
+void SyncManager::SyncInfo::SetError(int32_t code, const std::string &message) const
 {
     if (async_) {
         GenDetails details;
         auto &detail = details[id_];
         detail.progress = GenProgress::SYNC_FINISH;
-        detail.code = code;
+        detail.code = CloudSyncUtils::ConvertValidGeneralCode(code);
+        detail.message = message;
         async_(std::move(details));
     }
 }
@@ -259,7 +264,12 @@ SyncManager::SyncManager()
 
 SyncManager::~SyncManager()
 {
-    alive_->store(false);
+    {
+        std::lock_guard<std::mutex> lock(*thermalMutex_);
+        alive_->store(false);
+        (*thermalHandler_) = nullptr;
+    }
+    UnsubscribeThermalMonitor();
     if (executor_ != nullptr) {
         actives_.ForEachCopies([this](auto &syncId, auto &taskId) {
             executor_->Remove(taskId);
@@ -271,7 +281,12 @@ SyncManager::~SyncManager()
 
 int32_t SyncManager::Bind(std::shared_ptr<ExecutorPool> executor)
 {
+    if (executor_ != nullptr) {
+        ZLOGW("executor already bound, ignore repeated Bind");
+        return E_OK;
+    }
     executor_ = executor;
+    SubscribeThermalMonitor();
     return E_OK;
 }
 
@@ -307,13 +322,15 @@ GeneralError SyncManager::IsValid(SyncInfo &info, CloudInfo &cloud)
 {
     if (!MetaDataManager::GetInstance().LoadMeta(cloud.GetKey(), cloud, true) ||
         (info.id_ != SyncInfo::DEFAULT_ID && cloud.id != info.id_)) {
-        info.SetError(E_CLOUD_DISABLED);
+        info.SetError(E_CLOUD_DISABLED,
+            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "cloudInfo invalid"));
         ZLOGE("cloudInfo invalid:%{public}d, <syncId:%{public}s, metaId:%{public}s>", cloud.IsValid(),
             Anonymous::Change(info.id_).c_str(), Anonymous::Change(cloud.id).c_str());
         return E_CLOUD_DISABLED;
     }
     if (!cloud.enableCloud || (!info.bundleName_.empty() && !cloud.IsOn(info.bundleName_))) {
-        info.SetError(E_CLOUD_DISABLED);
+        info.SetError(E_CLOUD_DISABLED, CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED,
+            !cloud.enableCloud ? "cloud not enabled" : "bundle not on:" + info.bundleName_));
         if (!info.IsAutoSync()) {
             ZLOGE("enable:%{public}d, bundleName:%{public}s", cloud.enableCloud, info.bundleName_.c_str());
         } else {
@@ -322,7 +339,7 @@ GeneralError SyncManager::IsValid(SyncInfo &info, CloudInfo &cloud)
         return E_CLOUD_DISABLED;
     }
     if (!NetworkDelegate::GetInstance()->IsNetworkAvailable()) {
-        info.SetError(E_NETWORK_ERROR);
+        info.SetError(E_NETWORK_ERROR, CloudSyncUtils::FormatErrorMsg("network unavailable"));
         if (!info.IsAutoSync()) {
             ZLOGE("network unavailable, bundleName:%{public}s", info.bundleName_.c_str());
         } else {
@@ -331,13 +348,21 @@ GeneralError SyncManager::IsValid(SyncInfo &info, CloudInfo &cloud)
         return E_NETWORK_ERROR;
     }
     if (!Account::GetInstance()->IsVerified(info.user_)) {
-        info.SetError(E_USER_LOCKED);
+        info.SetError(E_USER_LOCKED,
+            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_USER_NOT_VERIFIED, "user not verified"));
         if (!info.IsAutoSync()) {
             ZLOGE("user unverified, bundleName:%{public}s, user:%{public}d", info.bundleName_.c_str(), info.user_);
         } else {
             ZLOGD("user unverified, bundleName:%{public}s, user:%{public}d", info.bundleName_.c_str(), info.user_);
         }
-        return E_ERROR;
+        return E_USER_LOCKED;
+    }
+    if (info.IsAutoSync() && thermalLevel_->load() >= THERMAL_LEVEL_STOP) {
+        info.SetError(E_DEVICE_TEMPERATURE_TOO_HIGH,
+            CloudSyncUtils::FormatErrorMsg("thermal level too high, auto sync stopped"));
+        ZLOGW("thermal level %{public}d >= %{public}d, stop auto sync, bundleName:%{public}s",
+            thermalLevel_->load(), THERMAL_LEVEL_STOP, info.bundleName_.c_str());
+        return E_DEVICE_TEMPERATURE_TOO_HIGH;
     }
     return E_OK;
 }
@@ -348,52 +373,67 @@ std::function<void()> SyncManager::GetPostEventTask(const std::vector<SchemaMeta
     return [this, &cloud, &info, &schemas, retry, &traceIds]() {
         bool isPostEvent = false;
         auto syncId = info.syncId_;
+        SyncSchemaContext schemaCtx = { retry, traceIds, syncId, isPostEvent };
         for (auto &schema : schemas) {
-            std::string bundleName = schema.bundleName;
-            std::string traceId = traceIds.count(bundleName) ? traceIds.at(bundleName) : "";
-            if (!cloud.IsOn(bundleName)) {
-                HandleSyncError({ cloud, bundleName, "", syncId, E_ERROR, "!IsOn:" + bundleName, traceId });
-                continue;
-            }
-            for (const auto &database : schema.databases) {
-                if (!info.Contains(database.name) || !SyncConfig::IsDbEnable(info.user_, bundleName, database.name)) {
-                    HandleSyncError(
-                        { cloud, bundleName, database.name, syncId, E_ERROR, "!Contains:" + database.name, traceId });
-                    continue;
-                }
-                StoreInfo storeInfo = { 0, bundleName, database.name, cloud.apps[bundleName].instanceId, info.user_,
-                    "", syncId };
-                auto status = syncStrategy_->CheckSyncAction(storeInfo);
-                if (status != SUCCESS) {
-                    ZLOGW("Verification strategy failed, status:%{public}d. %{public}d:%{public}s:%{public}s", status,
-                        storeInfo.user, storeInfo.bundleName.c_str(), Anonymous::Change(storeInfo.storeName).c_str());
-                    HandleSyncError({ cloud, bundleName, database.name, syncId, status, "CheckSyncAction", traceId });
-                    info.SetError(status);
-                    continue;
-                }
-
-                auto tables = info.GetTables(database);
-                if (!SyncConfig::FilterCloudEnabledTables(info.user_, bundleName, database.name, tables)) {
-                    HandleSyncError(
-                        { cloud, bundleName, database.name, syncId, E_CLOUD_DISABLED, "tableDisable", traceId });
-                    info.SetError(E_CLOUD_DISABLED);
-                    continue;
-                }
-                auto query = info.GenerateQuery(tables);
-
-                SyncParam syncParam = { info.mode_, info.wait_, info.isCompensation_, info.triggerMode_, traceId,
-                    info.user_, false, true, info.isDownloadOnly_, info.isEnablePredicate_, info.isFullSync_};
-                auto evt = std::make_unique<SyncEvent>(std::move(storeInfo),
-                    SyncEvent::EventInfo{ syncParam, retry, std::move(query), info.async_ });
-                EventCenter::GetInstance().PostEvent(std::move(evt));
-                isPostEvent = true;
-            }
+            ProcessSchemaForSync(schema, cloud, info, schemaCtx);
         }
         if (!isPostEvent) {
             ZLOGE("schema is invalid, user: %{public}d", cloud.user);
-            info.SetError(E_ERROR);
+            info.SetError(E_CLOUD_DISABLED,
+                CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED,
+                    "schema is invalid, no database to sync"));
         }
     };
+}
+
+void SyncManager::ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &cloud, SyncInfo &info,
+    SyncSchemaContext &ctx)
+{
+    std::string bundleName = schema.bundleName;
+    std::string traceId = ctx.traceIds.count(bundleName) ? ctx.traceIds.at(bundleName) : "";
+    if (!cloud.IsOn(bundleName)) {
+        HandleSyncError({ cloud, bundleName, "", ctx.syncId, E_CLOUD_DISABLED,
+            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "!IsOn:" + bundleName), traceId });
+        return;
+    }
+    for (const auto &database : schema.databases) {
+        if (!info.Contains(database.name) || !SyncConfig::IsDbEnable(info.user_, bundleName, database.name)) {
+            HandleSyncError(
+                { cloud, bundleName, database.name, ctx.syncId, E_CLOUD_DISABLED,
+                    CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED,
+                        "!Contains:" + database.name), traceId });
+            continue;
+        }
+        StoreInfo storeInfo = { 0, bundleName, database.name, cloud.apps[bundleName].instanceId, info.user_,
+            "", ctx.syncId };
+        auto status = syncStrategy_->CheckSyncAction(storeInfo);
+        if (status != SUCCESS) {
+            ZLOGW("Verification strategy failed, status:%{public}d. %{public}d:%{public}s:%{public}s", status,
+                storeInfo.user, storeInfo.bundleName.c_str(), Anonymous::Change(storeInfo.storeName).c_str());
+            std::string jsonMsg = CloudSyncUtils::GetStoreErrorMessage(status);
+            HandleSyncError({ cloud, bundleName, database.name, ctx.syncId, status, jsonMsg, traceId });
+            info.SetError(status, jsonMsg);
+            continue;
+        }
+
+        auto tables = info.GetTables(database);
+        if (!SyncConfig::FilterCloudEnabledTables(info.user_, bundleName, database.name, tables)) {
+            HandleSyncError(
+                { cloud, bundleName, database.name, ctx.syncId, E_CLOUD_DISABLED,
+                    CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "tableDisable"), traceId });
+            info.SetError(E_CLOUD_DISABLED,
+                CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "table disabled"));
+            continue;
+        }
+        auto query = info.GenerateQuery(tables);
+
+        SyncParam syncParam = { info.mode_, info.wait_, info.isCompensation_, info.triggerMode_, traceId,
+            info.user_, false, true, info.isDownloadOnly_, info.isEnablePredicate_, info.isFullSync_};
+        auto evt = std::make_unique<SyncEvent>(std::move(storeInfo),
+            SyncEvent::EventInfo{ syncParam, ctx.retry, std::move(query), info.async_ });
+        EventCenter::GetInstance().PostEvent(std::move(evt));
+        ctx.isPostEvent = true;
+    }
 }
 
 bool SyncManager::PrepareForCloudSync(SyncInfo &info, CloudInfo &cloud, CloudSyncInfos &cloudSyncInfos,
@@ -401,14 +441,10 @@ bool SyncManager::PrepareForCloudSync(SyncInfo &info, CloudInfo &cloud, CloudSyn
 {
     cloudSyncInfos = GetCloudSyncInfo(info, cloud);
     if (cloudSyncInfos.empty()) {
-        if (!info.IsAutoSync()) {
-            ZLOGE("get cloud info failed, user: %{public}d, bundleName:%{public}s",
-                cloud.user, info.bundleName_.c_str());
-        } else {
-            ZLOGD("get cloud info failed, user: %{public}d, bundleName:%{public}s",
-                cloud.user, info.bundleName_.c_str());
-        }
-        info.SetError(E_CLOUD_DISABLED);
+        ZLOGW("get cloud info failed, user:%{public}d, bundleName:%{public}s, autoSync:%{public}d",
+            cloud.user, info.bundleName_.c_str(), info.IsAutoSync());
+        info.SetError(E_CLOUD_DISABLED,
+            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "cloud sync info empty"));
         return false;
     }
     traceIds = SyncManager::GetPrepareTraceId(info, cloud);
@@ -416,14 +452,31 @@ bool SyncManager::PrepareForCloudSync(SyncInfo &info, CloudInfo &cloud, CloudSyn
     UpdateStartSyncInfo(cloudSyncInfos);
     auto code = IsValid(info, cloud);
     if (code != E_OK) {
-        if (code == E_NETWORK_ERROR) {
-            networkRecoveryManager_.RecordSyncApps(info.user_, info.bundleName_);
-        }
-        BatchUpdateFinishState(cloudSyncInfos, code);
-        BatchReport(info.user_, traceIds, SyncStage::END, code, "!IsValid");
+        HandleSyncValidationFailed(info, cloudSyncInfos, traceIds, code);
         return false;
     }
     return true;
+}
+
+void SyncManager::HandleSyncValidationFailed(const SyncInfo &info, const CloudSyncInfos &cloudSyncInfos,
+    const TraceIds &traceIds, int32_t code)
+{
+    if (code == E_NETWORK_ERROR) {
+        networkRecoveryManager_.RecordSyncApps(info.user_, info.bundleName_);
+    }
+    if (code == E_DEVICE_TEMPERATURE_TOO_HIGH) {
+        for (const auto &[queryKey, syncId] : cloudSyncInfos) {
+            auto user = queryKey.user;
+            thermalStoppedSyncInfos_.Compute(user,
+                [bundleName = queryKey.bundleName, storeId = queryKey.storeId](auto &, auto &apps) {
+                    apps[bundleName].insert(storeId);
+                    return true;
+                });
+        }
+        SaveThermalState();
+    }
+    BatchUpdateFinishState(cloudSyncInfos, code);
+    BatchReport(info.user_, traceIds, SyncStage::END, code, "!IsValid");
 }
 
 ExecutorPool::Task SyncManager::GetSyncTask(int32_t times, bool retry, RefCount ref, SyncInfo &&syncInfo)
@@ -487,12 +540,14 @@ void SyncManager::StartCloudSync(const DistributedData::SyncEvent &evt, const St
         evt.AutoRetry() ? RetryCallback(storeInfo, retryer, evt.GetTriggerMode(), prepareTraceId, user)
                         : GetCallback(async, storeInfo, evt.GetTriggerMode(), prepareTraceId, user), syncParam);
     if (status != E_OK) {
+        std::string jsonMsg = CloudSyncUtils::GetStoreErrorMessage(status);
         if (async) {
-            detail.code = ConvertValidGeneralCode(status);
+            detail.code = CloudSyncUtils::ConvertValidGeneralCode(status);
+            detail.message = jsonMsg;
             async(std::move(details));
         }
         UpdateFinishSyncInfo({ storeInfo.user, GetAccountId(storeInfo.user), storeInfo.bundleName,
-            storeInfo.storeName }, storeInfo.syncId, E_ERROR);
+            storeInfo.storeName }, storeInfo.syncId, CloudSyncUtils::ConvertValidGeneralCode(status), jsonMsg);
         if (status != GeneralError::E_NOT_SUPPORT) {
             auto code = dbCode == 0 ? GenStore::CLOUD_ERR_OFFSET + status : dbCode;
             ReportSyncEvent(evt, BizState::END, code);
@@ -516,7 +571,8 @@ std::function<void(const Event &)> SyncManager::GetSyncHandler(Retryer retryer)
         auto [hasMeta, meta] = GetMetaData(storeInfo);
         if (!hasMeta) {
             return exCallback(E_UNOPENED,
-                FormatErrorMsg(SCENE_STORE_OPEN_FAILED, "store metadata not found in meta db"));
+                CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_STORE_OPEN_FAILED,
+                    "store metadata not found in meta db"));
         }
         auto [code, store] = GetStore(meta, storeInfo.user);
         if (code == E_SCREEN_LOCKED) {
@@ -525,19 +581,22 @@ std::function<void(const Event &)> SyncManager::GetSyncHandler(Retryer retryer)
         if (store == nullptr) {
             ZLOGE("get store failed, status:%{public}d, storeId:%{public}s, prepareTraceId:%{public}s",
                 code, meta.GetStoreAlias().c_str(), prepareTraceId.c_str());
-            return exCallback(E_UNOPENED, GetStoreErrorMessage(E_UNOPENED));
+            return exCallback(E_UNOPENED,
+                CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_STORE_OPEN_FAILED,
+                    CloudSyncUtils::GetStoreErrorText(code)));
         }
         if (!meta.enableCloud) {
             ZLOGW("meta.enableCloud is false, storeId:%{public}s, prepareTraceId:%{public}s",
                 meta.GetStoreAlias().c_str(), prepareTraceId.c_str());
-            return exCallback(E_CLOUD_DISABLED, FormatErrorMsg(SCENE_CLOUD_DISABLED, "cloud disabled"));
+            return exCallback(E_CLOUD_DISABLED,
+                CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "cloud disabled"));
         }
         if (meta.customSwitch) {
             auto ret = SetCloudConflictHandler(store);
             if (ret != E_OK) {
-                return exCallback(GeneralError::E_ERROR,
-                    FormatErrorMsg(SCENE_CONFLICT_HANDLER_FAILED,
-                        "conflict handler setup failed, ret:" + std::to_string(ret)));
+                return exCallback(E_DB_ERROR,
+                    CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CONFLICT_HANDLER_FAILED,
+                        CloudSyncUtils::GetStoreErrorText(ret)));
             }
         }
         ZLOGI("database:<%{public}d:%{public}s:%{public}s:%{public}s> sync start, aDA?[%{public}d], "
@@ -626,7 +685,7 @@ bool SyncManager::HandleRetryFinished(const SyncInfo &info, int32_t user, int32_
     if (code == E_NETWORK_ERROR) {
         networkRecoveryManager_.RecordSyncApps(user, info.bundleName_);
     }
-    info.SetError(code);
+    info.SetError(code, CloudSyncUtils::GetStoreErrorMessage(code));
     RadarReporter::Report({ info.bundleName_.c_str(), CLOUD_SYNC, FINISH_SYNC, info.syncId_, info.triggerMode_,
                             dbCode },
         "GetRetryer", BizState::END);
@@ -652,7 +711,7 @@ SyncManager::Retryer SyncManager::GetRetryer(int32_t times, const SyncInfo &sync
         }
         if (code != E_NETWORK_ERROR &&
             cloudAction != CloudErrorAction::ACTION_RETRY_SYNC_TASK) {
-            info.SetError(ConvertValidGeneralCode(code));
+            info.SetError(code, CloudSyncUtils::GetStoreErrorMessage(code));
             RadarReporter::Report({ info.bundleName_.c_str(), CLOUD_SYNC, FINISH_SYNC, info.syncId_, info.triggerMode_,
                                     dbCode },
                 "GetRetryer", BizState::END);
@@ -830,7 +889,7 @@ int32_t SyncManager::FillUserBindInfos(const AutoCache::Store &store, const Stor
     if (!MetaDataManager::GetInstance().LoadMeta(schemaKey, schemaMeta, true)) {
         ZLOGE("failed, no schema bundleName:%{public}s, storeId:%{public}s", meta.bundleName.c_str(),
             meta.GetStoreAlias().c_str());
-        return E_ERROR;
+        return E_GET_APP_SCHEMA;
     }
     RefreshE2eeEnable(schemaKey, schemaMeta);
     auto dbMeta = schemaMeta.GetDataBase(meta.storeId);
@@ -838,7 +897,7 @@ int32_t SyncManager::FillUserBindInfos(const AutoCache::Store &store, const Stor
     std::vector<int32_t> users = { info.user };
     std::map<uint32_t, GeneralStore::BindInfo> bindInfos = GetBindInfos(meta, users, dbMeta);
     if (mustBind && bindInfos.size() != users.size()) {
-        return E_ERROR;
+        return E_NOT_INIT;
     }
     for (const auto &[user, bindInfo] : bindInfos) {
         infos[user] = std::make_tuple(schemaMeta, bindInfo, config, info.id);
@@ -1072,12 +1131,14 @@ void SyncManager::UpdateStartSyncInfo(const std::vector<std::tuple<QueryKey, uin
     }
 }
 
-void SyncManager::UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId, int32_t code)
+void SyncManager::UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId, int32_t code,
+    const std::string &message)
 {
     if (!NeedSaveSyncInfo(queryKey)) {
         return;
     }
-    lastSyncInfos_.ComputeIfPresent(queryKey, [syncId, code](auto &key, std::map<SyncId, CloudLastSyncInfo> &val) {
+    lastSyncInfos_.ComputeIfPresent(queryKey, [syncId, code, &message](auto &key,
+        std::map<SyncId, CloudLastSyncInfo> &val) {
         auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
         ZLOGI("UpdateFinishSyncInfo bundleName:%{public}s, user=%{public}d, storeId=%{public}s, syncId=%{public}"
             PRIu64, key.bundleName.c_str(), key.user, Anonymous::Change(key.storeId).c_str(), syncId);
@@ -1087,8 +1148,9 @@ void SyncManager::UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId
                 iter = val.erase(iter);
             } else if (iter->first == syncId) {
                 iter->second.finishTime = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-                iter->second.code = ConvertValidGeneralCode(code);
+                iter->second.code = CloudSyncUtils::ConvertValidGeneralCode(code);
                 iter->second.syncStatus = SyncStatus::FINISHED;
+                iter->second.message = message;
                 SaveLastSyncInfo(key, std::move(iter->second));
                 iter = val.erase(iter);
             } else {
@@ -1131,7 +1193,8 @@ std::function<void(const GenDetails &result)> SyncManager::GetCallback(const Gen
             return;
         }
         int32_t code = result.begin()->second.code;
-        UpdateFinishSyncInfo({ user, id, storeInfo.bundleName, storeInfo.storeName }, storeInfo.syncId, code);
+        std::string msg = CloudSyncUtils::ResolveMessage(result.begin()->second.message, code);
+        UpdateFinishSyncInfo({ user, id, storeInfo.bundleName, storeInfo.storeName }, storeInfo.syncId, code, msg);
     };
 }
 
@@ -1186,12 +1249,12 @@ void SyncManager::DoExceptionalCallback(const GenAsync &async, GenDetails &detai
     const ReportParam &param)
 {
     if (async) {
-        details[SyncInfo::DEFAULT_ID].code = ConvertValidGeneralCode(param.errCode);
+        details[SyncInfo::DEFAULT_ID].code = CloudSyncUtils::ConvertValidGeneralCode(param.errCode);
         details[SyncInfo::DEFAULT_ID].message = param.message;
         async(details);
     }
     QueryKey queryKey{ storeInfo.user, GetAccountId(storeInfo.user), storeInfo.bundleName, storeInfo.storeName };
-    UpdateFinishSyncInfo(queryKey, storeInfo.syncId, param.errCode);
+    UpdateFinishSyncInfo(queryKey, storeInfo.syncId, param.errCode, param.message);
     SyncManager::Report({ storeInfo.user, storeInfo.bundleName, param.prepareTraceId, SyncStage::END,
         param.errCode, param.message });
 }
@@ -1243,7 +1306,8 @@ std::function<void(const DistributedData::GenDetails &result)> SyncManager::Retr
         if (details.begin()->second.progress == GenProgress::SYNC_FINISH) {
             auto user = storeInfo.user;
             QueryKey queryKey{ user, GetAccountId(user), storeInfo.bundleName, storeInfo.storeName };
-            UpdateFinishSyncInfo(queryKey, storeInfo.syncId, code);
+            std::string msg = CloudSyncUtils::ResolveMessage(details.begin()->second.message, code);
+            UpdateFinishSyncInfo(queryKey, storeInfo.syncId, code, msg);
             if (code == E_OK) {
                 RadarReporter::Report({ storeInfo.bundleName.c_str(), CLOUD_SYNC, FINISH_SYNC, storeInfo.syncId,
                                         triggerMode, code, details.begin()->second.changeCount },
@@ -1259,8 +1323,9 @@ std::function<void(const DistributedData::GenDetails &result)> SyncManager::Retr
 void SyncManager::BatchUpdateFinishState(const std::vector<std::tuple<QueryKey, uint64_t>> &cloudSyncInfos,
     int32_t code)
 {
+    std::string msg = CloudSyncUtils::GetStoreErrorMessage(code);
     for (const auto &[queryKey, syncId] : cloudSyncInfos) {
-        UpdateFinishSyncInfo(queryKey, syncId, code);
+        UpdateFinishSyncInfo(queryKey, syncId, code, msg);
     }
 }
 
@@ -1426,40 +1491,10 @@ GenDetails SyncManager::ConvertGenDetailsCode(const GenDetails &details)
     GenDetails newDetails;
     for (const auto &it : details) {
         GenProgressDetail detail = it.second;
-        detail.code = ConvertValidGeneralCode(detail.code);
+        detail.code = CloudSyncUtils::ConvertValidGeneralCode(detail.code);
         newDetails.emplace(std::make_pair(it.first, std::move(detail)));
     }
     return newDetails;
-}
-
-int32_t SyncManager::ConvertValidGeneralCode(int32_t code)
-{
-    return (code >= E_OK && code < E_BUSY) ? code : E_ERROR;
-}
-
-std::string SyncManager::FormatErrorMsg(StoreErrorScene sceneCode, const std::string &msg)
-{
-    return "{\"code\":" + std::to_string(sceneCode) + ",\"msg\":\"" + msg + "\"}";
-}
-
-std::string SyncManager::GetStoreErrorMessage(int32_t code)
-{
-    switch (code) {
-        case E_UNOPENED:
-            return FormatErrorMsg(SCENE_STORE_OPEN_FAILED, "store open failed");
-        case E_SCREEN_LOCKED:
-            return FormatErrorMsg(SCENE_SCREEN_LOCKED, "screen locked");
-        case E_USER_LOCKED:
-            return FormatErrorMsg(SCENE_USER_NOT_VERIFIED, "user not verified");
-        case E_USER_DEACTIVATING:
-            return FormatErrorMsg(SCENE_USER_DEACTIVATING, "user deactivating");
-        case E_NOT_SUPPORT:
-            return FormatErrorMsg(SCENE_CLOUD_NOT_INIT, "cloud server not initialized");
-        case E_GET_CLOUD_USER_INFO:
-            return FormatErrorMsg(SCENE_CLOUD_USER_INFO, "cloud user info unavailable");
-        default:
-            return FormatErrorMsg(SCENE_UNKNOWN_ERROR, "unknown error");
-    }
 }
 
 void SyncManager::OnNetworkDisconnected()
@@ -1551,19 +1586,19 @@ int32_t SyncManager::SetCloudConflictHandler(const AutoCache::Store &store)
 {
     if (store == nullptr) {
         ZLOGE("Store is null");
-        return E_ERROR;
+        return E_DB_ERROR;
     }
 
     auto instance = CloudServer::GetInstance();
     if (instance == nullptr) {
         ZLOGE("CloudServer instance is null");
-        return E_ERROR;
+        return E_DB_ERROR;
     }
 
     auto handler = instance->GetConflictHandler();
     if (handler == nullptr) {
         ZLOGE("Conflict handler is null");
-        return E_ERROR;
+        return E_DB_ERROR;
     }
 
     return store->SetCloudConflictHandler(handler);
@@ -1572,8 +1607,224 @@ int32_t SyncManager::SetCloudConflictHandler(const AutoCache::Store &store)
 void SyncManager::HandleSyncError(const ErrorContext &context)
 {
     UpdateFinishSyncInfo({ context.cloud.user, context.cloud.id, context.bundleName, context.dbName }, context.syncId,
-        context.errorCode);
+        context.errorCode, context.reason);
     SyncManager::Report(
         { context.cloud.user, context.bundleName, context.traceId, SyncStage::END, context.errorCode, context.reason });
+}
+
+void SyncManager::SubscribeThermalMonitor()
+{
+    auto *monitor = ThermalStateMonitor::GetInstance();
+    if (monitor == nullptr) {
+        ZLOGW("ThermalStateMonitor is null, thermal control disabled");
+        return;
+    }
+    LoadThermalState();
+    auto weakPtr = weak_from_this();
+    {
+        std::lock_guard<std::mutex> lock(*thermalMutex_);
+        *thermalHandler_ = [weakPtr](int32_t level) {
+            auto self = weakPtr.lock();
+            if (self == nullptr) {
+                return;
+            }
+            ThermalStateMonitor::Snapshot snapshot;
+            snapshot.level = level;
+            self->OnThermalLevelChanged(snapshot);
+        };
+    }
+    monitor->Subscribe("SyncManager",
+        [alive = alive_, handler = thermalHandler_, mutex = thermalMutex_](
+            const ThermalStateMonitor::Snapshot &snapshot) {
+            std::function<void(int32_t)> localHandler;
+            {
+                std::lock_guard<std::mutex> lock(*mutex);
+                if (!alive->load()) {
+                    return;
+                }
+                localHandler = *handler;
+            }
+            if (localHandler) {
+                localHandler(snapshot.level);
+            }
+        });
+    auto snapshot = monitor->GetSnapshot();
+    int32_t savedLevel;
+    {
+        std::lock_guard<std::mutex> lock(*thermalMutex_);
+        savedLevel = thermalLevel_->load();
+    }
+    ZLOGI("SubscribeThermalMonitor, saved level:%{public}d, actual level:%{public}d", savedLevel, snapshot.level);
+    if (savedLevel != snapshot.level) {
+        OnThermalLevelChanged(snapshot);
+    }
+    StartThermalPolling();
+}
+
+void SyncManager::UnsubscribeThermalMonitor()
+{
+    StopThermalPolling();
+    auto *monitor = ThermalStateMonitor::GetInstance();
+    if (monitor == nullptr) {
+        return;
+    }
+    monitor->Unsubscribe("SyncManager");
+}
+
+void SyncManager::OnThermalLevelChanged(const ThermalStateMonitor::Snapshot &snapshot)
+{
+    int32_t oldLevel = thermalLevel_->exchange(snapshot.level);
+    ZLOGI("thermal level changed: %{public}d -> %{public}d", oldLevel, snapshot.level);
+    if (snapshot.level >= THERMAL_LEVEL_STOP) {
+        if (!thermalStopped_.exchange(true)) {
+            ZLOGW("thermal level %{public}d >= %{public}d, stopping auto sync",
+                snapshot.level, THERMAL_LEVEL_STOP);
+            DispatchThermalStop();
+        }
+    } else if (snapshot.level <= THERMAL_LEVEL_RESUME) {
+        if (thermalStopped_.exchange(false)) {
+            ZLOGI("thermal level %{public}d <= %{public}d, resuming auto sync",
+                snapshot.level, THERMAL_LEVEL_RESUME);
+            DispatchThermalResume();
+        }
+    }
+}
+
+void SyncManager::DispatchTask(std::function<void()> task)
+{
+    if (executor_ != nullptr) {
+        executor_->Execute(std::move(task));
+    } else {
+        task();
+    }
+}
+
+void SyncManager::DispatchThermalStop()
+{
+    auto weakPtr = weak_from_this();
+    DispatchTask([weakPtr]() {
+        auto self = weakPtr.lock();
+        if (self == nullptr) {
+            return;
+        }
+        std::vector<int32_t> users;
+        AccountDelegate::GetInstance()->QueryUsers(users);
+        for (auto user : users) {
+            self->StopCloudSync(user);
+        }
+        self->SaveThermalState();
+    });
+}
+
+void SyncManager::DispatchThermalResume()
+{
+    auto weakPtr = weak_from_this();
+    DispatchTask([weakPtr]() {
+        auto self = weakPtr.lock();
+        if (self == nullptr) {
+            return;
+        }
+        self->ResumeThermalStoppedSync();
+    });
+}
+
+void SyncManager::ResumeThermalStoppedSync()
+{
+    thermalStoppedSyncInfos_.ForEachCopies([this](auto &user, auto &apps) {
+        for (const auto &[bundleName, stores] : apps) {
+            for (const auto &storeId : stores) {
+                ZLOGI("thermal resume sync, user:%{public}d, bundleName:%{public}s, storeId:%{public}s",
+                    user, bundleName.c_str(), Anonymous::Change(storeId).c_str());
+                DoCloudSync(SyncInfo(user, bundleName, storeId, {}, MODE_ONLINE));
+            }
+        }
+        return false;
+    });
+    thermalStoppedSyncInfos_.Clear();
+    SaveThermalState();
+}
+
+std::string SyncManager::GetThermalStateKey()
+{
+    return THERMAL_STATE_KEY;
+}
+
+void SyncManager::SaveThermalState()
+{
+    ThermalState state;
+    state.thermalStopped = thermalStopped_.load();
+    state.thermalLevel = thermalLevel_->load();
+    thermalStoppedSyncInfos_.ForEachCopies([&state](auto &user, auto &apps) {
+        for (const auto &[bundleName, stores] : apps) {
+            for (const auto &storeId : stores) {
+                state.stoppedApps.emplace_back(user, bundleName, storeId);
+            }
+        }
+        return false;
+    });
+    if (!MetaDataManager::GetInstance().SaveMeta(GetThermalStateKey(), state, true)) {
+        ZLOGE("SaveThermalState failed, stopped:%{public}d, level:%{public}d", thermalStopped_.load(),
+            thermalLevel_->load());
+        return;
+    }
+    ZLOGI("SaveThermalState stopped:%{public}d, level:%{public}d", thermalStopped_.load(), thermalLevel_->load());
+}
+
+void SyncManager::LoadThermalState()
+{
+    ThermalState state;
+    if (!MetaDataManager::GetInstance().LoadMeta(GetThermalStateKey(), state, true)) {
+        ZLOGD("LoadThermalState: no saved state");
+        return;
+    }
+    thermalStopped_.store(state.thermalStopped);
+    thermalLevel_->store(state.thermalLevel);
+    for (const auto &item : state.stoppedApps) {
+        thermalStoppedSyncInfos_.Compute(item.user, [&item](auto &, auto &target) {
+            target[item.bundleName].insert(item.storeId);
+            return true;
+        });
+    }
+    ZLOGI("LoadThermalState stopped:%{public}d, level:%{public}d", state.thermalStopped, state.thermalLevel);
+}
+
+void SyncManager::StartThermalPolling()
+{
+    if (executor_ == nullptr) {
+        return;
+    }
+    thermalPollTaskId_ = executor_->Schedule(
+        [thermalLevel = thermalLevel_, alive = alive_, handler = thermalHandler_, mutex = thermalMutex_]() {
+            auto *monitor = ThermalStateMonitor::GetInstance();
+            if (monitor == nullptr) {
+                return;
+            }
+            auto snapshot = monitor->GetSnapshot();
+            int32_t currentLevel = thermalLevel->load();
+            if (snapshot.level == currentLevel) {
+                return;
+            }
+            ZLOGW("thermal poll detected level drift: stored=%{public}d, actual=%{public}d",
+                currentLevel, snapshot.level);
+            std::function<void(int32_t)> localHandler;
+            {
+                std::lock_guard<std::mutex> lock(*mutex);
+                if (!alive->load()) {
+                    return;
+                }
+                localHandler = *handler;
+            }
+            if (localHandler) {
+                localHandler(snapshot.level);
+            }
+        }, THERMAL_POLL_INTERVAL);
+}
+
+void SyncManager::StopThermalPolling()
+{
+    if (executor_ != nullptr && thermalPollTaskId_ != ExecutorPool::INVALID_TASK_ID) {
+        executor_->Remove(thermalPollTaskId_);
+        thermalPollTaskId_ = ExecutorPool::INVALID_TASK_ID;
+    }
 }
 } // namespace OHOS::CloudData

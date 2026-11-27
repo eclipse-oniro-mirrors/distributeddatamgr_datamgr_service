@@ -12,19 +12,19 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <memory>
 #define LOG_TAG "RdbAssetLoaderTest"
 
 #include "rdb_asset_loader.h"
 
+#include "gtest/gtest.h"
 #include "log_print.h"
-#include "object_snapshot.h"
 #include "rdb_notifier_proxy.h"
 #include "rdb_watcher.h"
 #include "store/cursor.h"
 #include "store/general_value.h"
 #include "store/general_watcher.h"
-#include "gtest/gtest.h"
-
+#include "object_snapshot.h"
 using namespace OHOS;
 using namespace testing;
 using namespace testing::ext;
@@ -68,6 +68,11 @@ public:
     int32_t CancelDownload() override
     {
         return GeneralError::E_OK;
+    }
+
+    std::pair<int32_t, std::string> GetErrorDetail() const override
+    {
+        return { GeneralError::E_OK, "" };
     }
 };
 
@@ -260,13 +265,14 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent002, TestSize.Level0)
 }
 
 /**
-@tc.name: PostEvent003
-@tc.desc: RdbAssetLoader PostEvent003 test
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent003
+* @tc.desc: RdbAssetLoader PostEvent003 test
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent003, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent003, TestSize.Level0)
+{
     DistributedData::Asset asset = {
         .status = DistributedData::Asset::STATUS_NORMAL,
         .id = "",
@@ -281,7 +287,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent003, TestSize.Level0) {
     DistributedData::Assets assets;
     assets.push_back(asset);
     BindAssets bindAssets = nullptr;
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
@@ -291,13 +297,14 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent003, TestSize.Level0) {
 }
 
 /**
-@tc.name: PostEvent004
-@tc.desc: RdbAssetLoader PostEvent004 test，snapshots_ can find data with a value of null
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent004
+* @tc.desc: RdbAssetLoader PostEvent004 test，snapshots_ can find data with a value of null
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent004, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent004, TestSize.Level0)
+{
     DistributedData::Asset asset = {
         .status = DistributedData::Asset::STATUS_NORMAL,
         .id = "",
@@ -313,7 +320,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent004, TestSize.Level0) {
     assets.push_back(asset);
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     bindAssets->insert({"PostEvent004", nullptr});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
@@ -323,18 +330,20 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent004, TestSize.Level0) {
 }
 
 /**
-@tc.name: PostEvent005
-@tc.desc: RdbAssetLoader PostEvent005 test，snapshots_ can find data and the value is not null
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent005
+* @tc.desc: RdbAssetLoader PostEvent005 test，snapshots_ can find data and the value is not null
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent005, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent005, TestSize.Level0)
+{
     class ObjectSnapshotMock : public DistributedObject::ObjectSnapshot {
     public:
-        int32_t Download(Asset &asset) override {
-        hasDownload = true;
-        return 0;
+        int32_t Download(Asset& asset) override
+        {
+            hasDownload = true;
+            return 0;
         }
         bool hasDownload = false;
     };
@@ -354,23 +363,23 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent005, TestSize.Level0) {
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     auto objectSnapshotMock = std::make_shared<ObjectSnapshotMock>();
     bindAssets->insert({"PostEvent005", objectSnapshotMock});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
-    rdbAssetLoader.PostEvent(DistributedData::AssetEvent::DOWNLOAD, assets,
-                            skipAssets, deleteAssets);
+    rdbAssetLoader.PostEvent(DistributedData::AssetEvent::DOWNLOAD, assets, skipAssets, deleteAssets);
     EXPECT_EQ(objectSnapshotMock->hasDownload, true);
 }
 
 /**
-@tc.name: PostEvent006
-@tc.desc: RdbAssetLoader PostEvent006 test，snapshots_ not found
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent006
+* @tc.desc: RdbAssetLoader PostEvent006 test，snapshots_ not found
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent006, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent006, TestSize.Level0)
+{
     DistributedData::Asset asset = {
         .status = DistributedData::Asset::STATUS_NORMAL,
         .id = "",
@@ -386,7 +395,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent006, TestSize.Level0) {
     assets.push_back(asset);
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     bindAssets->insert({"PostEvent006", std::make_shared<DistributedObject::ObjectSnapshot>()});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
@@ -396,18 +405,20 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent006, TestSize.Level0) {
 }
 
 /**
-@tc.name: PostEvent007
-@tc.desc: RdbAssetLoader PostEvent007 test, Both deleteAssets and skipAssets can be found.
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent007
+* @tc.desc: RdbAssetLoader PostEvent007 test, Both deleteAssets and skipAssets can be found.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent007, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent007, TestSize.Level0)
+{
     class ObjectSnapshotMock : public DistributedObject::ObjectSnapshot {
     public:
-        int32_t Downloaded(Asset &asset) override {
-        hasDownloaded = true;
-        return 0;
+        int32_t Downloaded(Asset& asset) override
+        {
+            hasDownloaded = true;
+            return 0;
         }
         bool hasDownloaded = false;
     };
@@ -427,7 +438,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent007, TestSize.Level0) {
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     auto objectSnapshotMock = std::make_shared<ObjectSnapshotMock>();
     bindAssets->insert({"PostEvent007", objectSnapshotMock});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     skipAssets.insert("PostEvent007");
@@ -438,18 +449,20 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent007, TestSize.Level0) {
 }
 
 /**
-@tc.name: PostEvent008
-@tc.desc: RdbAssetLoader PostEvent008 test, Neither deleteAssets nor skipAssets can be found.
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent008
+* @tc.desc: RdbAssetLoader PostEvent008 test, Neither deleteAssets nor skipAssets can be found.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent008, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent008, TestSize.Level0)
+{
     class ObjectSnapshotMock : public DistributedObject::ObjectSnapshot {
     public:
-        int32_t Downloaded(Asset &asset) override {
-        hasDownloaded = true;
-        return 0;
+        int32_t Downloaded(Asset& asset) override
+        {
+            hasDownloaded = true;
+            return 0;
         }
         bool hasDownloaded = false;
     };
@@ -469,27 +482,29 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent008, TestSize.Level0) {
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     auto objectSnapshotMock = std::make_shared<ObjectSnapshotMock>();
     bindAssets->insert({"PostEvent008", objectSnapshotMock});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
     rdbAssetLoader.PostEvent(DistributedData::AssetEvent::UPLOAD, assets, skipAssets, deleteAssets);
     EXPECT_EQ(objectSnapshotMock->hasDownloaded, true);
 }
-/**
 
-@tc.name: PostEvent009
-@tc.desc: RdbAssetLoader PostEvent009 test, deleteAssets can be found, skipAssets cannot be found.
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+/**
+* @tc.name: PostEvent009
+* @tc.desc: RdbAssetLoader PostEvent009 test, deleteAssets can be found, skipAssets cannot be found.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent009, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent009, TestSize.Level0)
+{
     class ObjectSnapshotMock : public DistributedObject::ObjectSnapshot {
     public:
-        int32_t Downloaded(Asset &asset) override {
-        hasDownloaded = true;
-        return 0;
+        int32_t Downloaded(Asset& asset) override
+        {
+            hasDownloaded = true;
+            return 0;
         }
         bool hasDownloaded = false;
     };
@@ -509,7 +524,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent009, TestSize.Level0) {
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     auto objectSnapshotMock = std::make_shared<ObjectSnapshotMock>();
     bindAssets->insert({"PostEvent009", objectSnapshotMock});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     std::set<std::string> deleteAssets;
@@ -519,18 +534,20 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent009, TestSize.Level0) {
 }
 
 /**
-@tc.name: PostEvent0010
-@tc.desc: RdbAssetLoader PostEvent0010 test, skipAssets can be found, deleteAssets cannot be found.
-@tc.type: FUNC
-@tc.require:
-@tc.author: SQL
+* @tc.name: PostEvent0010
+* @tc.desc: RdbAssetLoader PostEvent0010 test, skipAssets can be found, deleteAssets cannot be found.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: SQL
 */
-HWTEST_F(RdbAssetLoaderTest, PostEvent0010, TestSize.Level0) {
+HWTEST_F(RdbAssetLoaderTest, PostEvent0010, TestSize.Level0)
+{
     class ObjectSnapshotMock : public DistributedObject::ObjectSnapshot {
     public:
-        int32_t Downloaded(Asset &asset) override {
-        hasDownloaded = true;
-        return 0;
+        int32_t Downloaded(Asset& asset) override
+        {
+            hasDownloaded = true;
+            return 0;
         }
         bool hasDownloaded = false;
     };
@@ -550,7 +567,7 @@ HWTEST_F(RdbAssetLoaderTest, PostEvent0010, TestSize.Level0) {
     BindAssets bindAssets = std::make_shared<std::map<std::string, std::shared_ptr<Snapshot>>>();
     auto objectSnapshotMock = std::make_shared<ObjectSnapshotMock>();
     bindAssets->insert({"PostEvent0010", objectSnapshotMock});
-    std::shared_ptr assetLoader = std::make_shared<AssetLoader>();
+    std::shared_ptr<AssetLoader> assetLoader = std::make_shared<AssetLoader>();
     DistributedRdb::RdbAssetLoader rdbAssetLoader(assetLoader, bindAssets);
     std::set<std::string> skipAssets;
     skipAssets.insert("PostEvent0010");
@@ -574,6 +591,39 @@ HWTEST_F(RdbAssetLoaderTest, ConvertStatus, TestSize.Level0)
     EXPECT_EQ(status, DistributedDB::DBStatus::CLOUD_ERROR);
     status = RdbAssetLoader::ConvertStatus(DistributedRdb::RdbAssetLoader::AssetStatus::STATUS_SKIP_ASSET);
     EXPECT_EQ(status, DistributedDB::DBStatus::SKIP_ASSET);
+}
+
+/**
+* @tc.name: GetErrorDetail001
+* @tc.desc: RdbAssetLoader GetErrorDetail test with null assetLoader
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author:
+*/
+HWTEST_F(RdbAssetLoaderTest, GetErrorDetail001, TestSize.Level0)
+{
+    BindAssets bindAssets;
+    DistributedRdb::RdbAssetLoader rdbAssetLoader(nullptr, bindAssets);
+    auto detail = rdbAssetLoader.GetErrorDetail();
+    EXPECT_EQ(detail.detailCode, 0u);
+    EXPECT_TRUE(detail.errorMessage.empty());
+}
+
+/**
+* @tc.name: GetErrorDetail002
+* @tc.desc: RdbAssetLoader GetErrorDetail test with valid assetLoader
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author:
+*/
+HWTEST_F(RdbAssetLoaderTest, GetErrorDetail002, TestSize.Level0)
+{
+    BindAssets bindAssets;
+    std::shared_ptr<MockAssetLoader> cloudAssetLoader = std::make_shared<MockAssetLoader>();
+    DistributedRdb::RdbAssetLoader rdbAssetLoader(cloudAssetLoader, bindAssets);
+    auto detail = rdbAssetLoader.GetErrorDetail();
+    EXPECT_EQ(detail.detailCode, 0u);
+    EXPECT_TRUE(detail.errorMessage.empty());
 }
 
 /**

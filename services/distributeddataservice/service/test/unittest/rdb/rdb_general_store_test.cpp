@@ -3230,5 +3230,38 @@ HWTEST_F(RdbGeneralStoreTest, DoCloudSync_FullSync_False, TestSize.Level1)
     EXPECT_EQ(status, GeneralError::E_OK);
     EXPECT_EQ(dbCode, DBStatus::OK);
 }
+
+/**
+* @tc.name: RegisterCloudDelegate001
+* @tc.desc: Test RegisterCloudDelegate when database is already closed
+* @tc.type: FUNC
+*/
+HWTEST_F(RdbGeneralStoreTest, RegisterCloudDelegate001, TestSize.Level1)
+{
+    RdbGeneralStore::Database database;
+    database.name = "testDb";
+    RdbGeneralStore::CloudConfig config;
+    store_->isClosed_ = true;
+    auto result = store_->RegisterCloudDelegate(database, config, nullptr, nullptr);
+    EXPECT_EQ(result, GeneralError::E_ALREADY_CLOSED);
+    store_->isClosed_ = false;
+}
+
+/**
+* @tc.name: RegisterCloudDelegate002
+* @tc.desc: Test RegisterCloudDelegate when delegate is null
+* @tc.type: FUNC
+*/
+HWTEST_F(RdbGeneralStoreTest, RegisterCloudDelegate002, TestSize.Level1)
+{
+    RdbGeneralStore::Database database;
+    database.name = "testDb";
+    RdbGeneralStore::CloudConfig config;
+    auto savedDelegate = store_->delegate_;
+    store_->delegate_ = nullptr;
+    auto result = store_->RegisterCloudDelegate(database, config, nullptr, nullptr);
+    EXPECT_EQ(result, GeneralError::E_ALREADY_CLOSED);
+    store_->delegate_ = savedDelegate;
+}
 } // namespace DistributedRDBTest
 } // namespace OHOS::Test

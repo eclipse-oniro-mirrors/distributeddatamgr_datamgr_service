@@ -57,6 +57,7 @@ public:
     std::pair<int32_t, std::string> GetEmptyCursor(const std::string &tableName) override;
     void SetPrepareTraceId(const std::string &prepareTraceId) override;
     bool HasCloudUpdate(const std::string &tableName, const std::string &localWaterMark) override;
+    std::pair<int32_t, std::string> GetErrorDetail() const override;
 private:
 
     std::mutex mutex_;

@@ -36,6 +36,7 @@ public:
     using DBStatus = DistributedDB::DBStatus;
     using DBVBucket = DistributedDB::VBucket;
     using DBQueryNodes = std::vector<DistributedDB::QueryNode>;
+    using ErrorDetail = DistributedDB::ErrorDetail;
     using DataBucket = DistributedData::VBucket;
     using GeneralError = DistributedData::GeneralError;
 
@@ -61,6 +62,7 @@ public:
     DBStatus QueryAllGid(const std::string &tableName, DBVBucket &extend, std::vector<DBVBucket> &data) override;
     DBStatus StopCloudSync() override;
     bool HasCloudUpdate(const std::string &tableName, const std::string &localWaterMark) override;
+    ErrorDetail GetErrorDetail() const override;
 
 private:
     static constexpr const char *TYPE_FIELD = "#_type";

@@ -27,6 +27,8 @@ enum GeneralError : int32_t {
     E_NO_SPACE_FOR_ASSET,
     E_BLOCKED_BY_NETWORK_STRATEGY,
     E_STOP_CLOUD_SYNC,
+    E_NO_LOCAL_SPACE_FOR_ASSET,
+    E_DEVICE_TEMPERATURE_TOO_HIGH,
     E_BUSY,
     E_INVALID_ARGS,
     E_NOT_INIT,
@@ -73,6 +75,8 @@ enum GeneralError : int32_t {
     E_TABLE_NOT_FOUND,
     E_BUTT,
 };
+
+constexpr int32_t GENERAL_ERROR_MAX_VALID = E_DEVICE_TEMPERATURE_TOO_HIGH;
 
 enum class CloudErrorAction : uint32_t {
     ACTION_DEFAULT = 0,

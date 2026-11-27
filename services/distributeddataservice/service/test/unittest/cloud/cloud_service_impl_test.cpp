@@ -264,8 +264,8 @@ void CloudServiceImplTest::TearDown()
 {
     usleep(TEARDOWN_WAIT_MS * MS_TO_US);
     cloudServiceImpl_->executor_.reset();
-    cloudServiceImpl_->syncManager_.Bind(nullptr);
-    // Cancel pending work and wait for running tasks before the next test changes mock expectations.
+    cloudServiceImpl_->syncManager_->executor_.reset();
+    cloudServiceImpl_->syncManager_->Bind(nullptr);
     executor_.reset();
 }
 
@@ -1179,7 +1179,7 @@ HWTEST_F(CloudServiceImplTest, NetworkRecoveryTest002, TestSize.Level0)
     MetaDataManager::GetInstance().DelMeta(CloudLastSyncInfo::GetKey(MOCK_USER, TEST_CLOUD_BUNDLE, TEST_CLOUD_STORE),
         true);
     cloudServiceImpl_->Offline(DeviceManagerAdapter::CLOUD_DEVICE_UUID);
-    auto &recoveryManager = cloudServiceImpl_->syncManager_.networkRecoveryManager_;
+    auto &recoveryManager = cloudServiceImpl_->syncManager_->networkRecoveryManager_;
     recoveryManager.currentEvent_->disconnectTime -= std::chrono::hours(DISCONNECT_TIME);
     cloudServiceImpl_->OnReady(DeviceManagerAdapter::CLOUD_DEVICE_UUID);
     sleep(1);
@@ -1237,7 +1237,7 @@ HWTEST_F(CloudServiceImplTest, NetworkRecoveryTest004, TestSize.Level0)
     CloudInfo cloudInfo;
     cloudInfo.user = MOCK_USER;
     MetaDataManager::GetInstance().DelMeta(cloudInfo.GetKey(), true);
-    auto &recoveryManager = cloudServiceImpl_->syncManager_.networkRecoveryManager_;
+    auto &recoveryManager = cloudServiceImpl_->syncManager_->networkRecoveryManager_;
     cloudServiceImpl_->Offline(DeviceManagerAdapter::CLOUD_DEVICE_UUID);
     recoveryManager.currentEvent_->disconnectTime -= std::chrono::hours(DISCONNECT_TIME);
     cloudServiceImpl_->OnReady(DeviceManagerAdapter::CLOUD_DEVICE_UUID);
@@ -2068,7 +2068,7 @@ HWTEST_F(CloudServiceImplTest, Unsubscribe_MultipleBundleInfos, TestSize.Level1)
 HWTEST_F(CloudServiceImplTest, SyncManager_QueryLastSyncInfo_EmptyBundleName, TestSize.Level1)
 {
     ZLOGI("CloudServiceImplTest SyncManager_QueryLastSyncInfo_EmptyBundleName start");
-    auto &syncManager = cloudServiceImpl_->syncManager_;
+    auto &syncManager = *cloudServiceImpl_->syncManager_;
     int32_t user = 100;
     BundleInfo info;
     auto status = syncManager.QueryLastSyncInfo(user, "", info);
@@ -2084,7 +2084,7 @@ HWTEST_F(CloudServiceImplTest, SyncManager_QueryLastSyncInfo_EmptyBundleName, Te
 HWTEST_F(CloudServiceImplTest, SyncManager_QueryLastSyncInfo_InvalidUser, TestSize.Level1)
 {
     ZLOGI("CloudServiceImplTest SyncManager_QueryLastSyncInfo_InvalidUser start");
-    auto &syncManager = cloudServiceImpl_->syncManager_;
+    auto &syncManager = *cloudServiceImpl_->syncManager_;
     int32_t invalidUser = 1000;
     BundleInfo info = { .bundleName = "bundleName" };
     auto status = syncManager.QueryLastSyncInfo(invalidUser, "id", info);
@@ -2106,7 +2106,7 @@ HWTEST_F(CloudServiceImplTest, SyncManager_QueryLastSyncInfo_NormalParams, TestS
     CloudData::QueryKey queryKey{ user, TEST_CLOUD_APPID, TEST_CLOUD_BUNDLE, TEST_CLOUD_STORE };
     cloudSyncInfos.emplace_back(std::make_tuple(std::move(queryKey), syncId));
 
-    auto &syncManager = cloudServiceImpl_->syncManager_;
+    auto &syncManager = *cloudServiceImpl_->syncManager_;
     syncManager.UpdateStartSyncInfo(cloudSyncInfos);
     BundleInfo info = { .bundleName = TEST_CLOUD_BUNDLE };
     auto [status, results] = syncManager.QueryLastSyncInfo(user, TEST_CLOUD_APPID, info);

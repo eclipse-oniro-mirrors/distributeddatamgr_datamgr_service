@@ -330,6 +330,21 @@ ohos_unittest("CloudInfoTest") {
   ]
 }
 
+ohos_unittest("CloudSyncUtilsTest") {
+  module_out_path = module_output_path
+  sources = [ "cloud_sync_utils_test.cpp" ]
+  configs = [ ":module_private_config" ]
+  deps = [ "${data_service_path}/framework:distributeddatasvcfwk_src" ]
+
+  external_deps = [
+    "c_utils:utils",
+    "hilog:libhilog",
+    "json:nlohmann_json_static",
+    "kv_store:datamgr_common",
+    "kv_store:distributeddb",
+  ]
+}
+
 ohos_unittest("EventTest") {
   module_out_path = module_output_path
   sources = [ "event_test.cpp" ]
@@ -674,6 +689,7 @@ group("unittest") {
     ":BundleVersionMetaDataTest",
     ":CheckerManagerTest",
     ":CloudInfoTest",
+    ":CloudSyncUtilsTest",
     ":ConnectManagerTest",
     ":ConstantTest",
     ":CryptoTest",

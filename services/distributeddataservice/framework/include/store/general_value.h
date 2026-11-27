@@ -57,6 +57,7 @@ struct GenProgressDetail {
     int32_t progress;
     int32_t code;
     int32_t dbCode;
+    int32_t detailCode = 0;
     uint64_t changeCount = 0;
     CloudErrorAction cloudAction;
     std::string message;

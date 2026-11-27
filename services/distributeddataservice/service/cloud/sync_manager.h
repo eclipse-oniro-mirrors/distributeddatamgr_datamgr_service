@@ -17,12 +17,15 @@
 #define OHOS_DISTRIBUTED_DATA_SERVICES_CLOUD_SYNC_MANAGER_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <mutex>
 
 #include "cloud/cloud_conflict_handler.h"
 #include "cloud/cloud_event.h"
 #include "cloud/cloud_info.h"
 #include "cloud/cloud_last_sync_info.h"
+#include "cloud/thermal_state.h"
 #include "cloud/sync_event.h"
 #include "cloud/sync_strategy.h"
 #include "cloud_types.h"
@@ -34,10 +37,12 @@
 #include "store/auto_cache.h"
 #include "store/general_store.h"
 #include "store/general_value.h"
+#include "thermal_state/thermal_state_monitor.h"
+#include "cloud/cloud_sync_utils.h"
 #include "utils/ref_count.h"
 
 namespace OHOS::CloudData {
-class SyncManager {
+class SyncManager : public std::enable_shared_from_this<SyncManager> {
 public:
     using CloudLastSyncInfo = DistributedData::CloudLastSyncInfo;
     using GenAsync = DistributedData::GenAsync;
@@ -75,7 +80,7 @@ public:
         void SetWait(int32_t wait);
         void SetAsyncDetail(GenAsync asyncDetail);
         void SetQuery(std::shared_ptr<GenQuery> query);
-        void SetError(int32_t code) const;
+        void SetError(int32_t code, const std::string &message) const;
         void SetCompensation(bool isCompensation);
         void SetTriggerMode(int32_t triggerMode);
         void SetPrepareTraceId(const std::string &prepareTraceId);
@@ -127,8 +132,12 @@ public:
     void OnNetworkDisconnected();
     void OnNetworkConnected(const std::vector<int32_t> &users);
     void ClearLastSyncInfo(int32_t user, const std::string &accountId, const std::string &bundleName = "");
+    void OnThermalLevelChanged(const DistributedData::ThermalStateMonitor::Snapshot &snapshot);
+    void DispatchThermalStop();
+    void DispatchThermalResume();
 
 private:
+    void DispatchTask(std::function<void()> task);
     class NetworkRecoveryManager {
     public:
         explicit NetworkRecoveryManager(SyncManager &syncManager) : syncManager_(syncManager)
@@ -153,6 +162,7 @@ private:
     using TaskId = ExecutorPool::TaskId;
     using Duration = ExecutorPool::Duration;
     using CloudErrorAction = DistributedData::CloudErrorAction;
+    using ThermalStateMonitor = DistributedData::ThermalStateMonitor;
     using Retryer =
         std::function<bool(Duration interval, int32_t status, int32_t dbCode, const std::string &prepareTraceId,
             CloudErrorAction cloudAction)>;
@@ -174,6 +184,9 @@ private:
     static constexpr int32_t MV_BIT = 32;
     static constexpr int32_t EXPIRATION_TIME = 6 * 60 * 60 * 1000;                      // 6 hours
     static constexpr int32_t INVALID_SYNC_CODE = -1;                                    // sentinel: no valid result
+    static constexpr int32_t THERMAL_LEVEL_STOP = 5;
+    static constexpr int32_t THERMAL_LEVEL_RESUME = 3;
+    static constexpr ExecutorPool::Duration THERMAL_POLL_INTERVAL = std::chrono::seconds(30); // thermal poll interval
 
     static uint64_t GenerateId(int32_t user);
     static ExecutorPool::Duration GetInterval(int32_t code);
@@ -182,6 +195,8 @@ private:
     static std::string GetAccountId(int32_t user);
     static std::vector<std::tuple<QueryKey, uint64_t>> GetCloudSyncInfo(const SyncInfo &info, CloudInfo &cloud);
     bool PrepareForCloudSync(SyncInfo &info, CloudInfo &cloud, CloudSyncInfos &cloudSyncInfos, TraceIds &traceIds);
+    void HandleSyncValidationFailed(const SyncInfo &info, const CloudSyncInfos &cloudSyncInfos,
+        const TraceIds &traceIds, int32_t code);
     static std::vector<SchemaMeta> GetSchemaMeta(const CloudInfo &cloud, const SyncInfo &info);
     static bool NeedGetCloudInfo(CloudInfo &cloud);
     static GeneralError IsValid(SyncInfo &info, CloudInfo &cloud);
@@ -208,11 +223,20 @@ private:
     RefCount GenSyncRef(uint64_t syncId);
     int32_t Compare(uint64_t syncId, int32_t user);
     void UpdateStartSyncInfo(const CloudSyncInfos &cloudSyncInfos);
-    void UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId, int32_t code);
+    void UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId, int32_t code,
+        const std::string &message = "");
     std::function<void(const DistributedData::GenDetails &result)> GetCallback(const GenAsync &async,
         const StoreInfo &storeInfo, int32_t triggerMode, const std::string &prepareTraceId, int32_t user);
     std::function<void()> GetPostEventTask(const std::vector<SchemaMeta> &schemas, CloudInfo &cloud, SyncInfo &info,
         bool retry, const TraceIds &traceIds);
+    struct SyncSchemaContext {
+        bool retry;
+        const TraceIds &traceIds;
+        uint64_t syncId;
+        bool &isPostEvent;
+    };
+    void ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &cloud, SyncInfo &info,
+        SyncSchemaContext &ctx);
     void DoExceptionalCallback(const GenAsync &async, GenDetails &details, const StoreInfo &storeInfo,
         const ReportParam &param);
     bool InitDefaultUser(int32_t &user, const std::string &bundleName);
@@ -225,20 +249,6 @@ private:
     std::pair<bool, StoreMetaData> GetMetaData(const StoreInfo &storeInfo);
     void AddCompensateSync(const StoreMetaData &meta);
     static DistributedData::GenDetails ConvertGenDetailsCode(const GenDetails &details);
-    static int32_t ConvertValidGeneralCode(int32_t code);
-    enum StoreErrorScene : int32_t {
-        SCENE_STORE_OPEN_FAILED = 10001,
-        SCENE_SCREEN_LOCKED = 10002,
-        SCENE_USER_NOT_VERIFIED = 10003,
-        SCENE_USER_DEACTIVATING = 10004,
-        SCENE_CLOUD_NOT_INIT = 10005,
-        SCENE_CLOUD_USER_INFO = 10006,
-        SCENE_CLOUD_DISABLED = 10007,
-        SCENE_CONFLICT_HANDLER_FAILED = 10008,
-        SCENE_UNKNOWN_ERROR = 10999,
-    };
-    static std::string FormatErrorMsg(StoreErrorScene sceneCode, const std::string &msg);
-    static std::string GetStoreErrorMessage(int32_t code);
     int32_t SetCloudConflictHandler(const AutoCache::Store &store);
     static std::vector<CloudInfo> GetCloudInfos(int32_t user);
     using UserBindInfo =
@@ -263,6 +273,15 @@ private:
         std::string traceId;
     };
     void HandleSyncError(const ErrorContext &context);
+
+    void SubscribeThermalMonitor();
+    void UnsubscribeThermalMonitor();
+    void ResumeThermalStoppedSync();
+    void SaveThermalState();
+    void LoadThermalState();
+    void StartThermalPolling();
+    void StopThermalPolling();
+    static std::string GetThermalStateKey();
     static std::atomic<uint32_t> genId_;
     std::shared_ptr<ExecutorPool> executor_;
     ConcurrentMap<uint64_t, TaskId> actives_;
@@ -273,6 +292,12 @@ private:
     std::set<std::string> kvApps_;
     ConcurrentMap<int32_t, std::map<std::string, std::set<std::string>>> compensateSyncInfos_;
     NetworkRecoveryManager networkRecoveryManager_{ *this };
+    inline static std::shared_ptr<std::atomic<int32_t>> thermalLevel_ = std::make_shared<std::atomic<int32_t>>(0);
+    std::atomic<bool> thermalStopped_{ false };
+    ConcurrentMap<int32_t, std::map<std::string, std::set<std::string>>> thermalStoppedSyncInfos_;
+    TaskId thermalPollTaskId_ = ExecutorPool::INVALID_TASK_ID;
+    std::shared_ptr<std::function<void(int32_t)>> thermalHandler_ = std::make_shared<std::function<void(int32_t)>>();
+    std::shared_ptr<std::mutex> thermalMutex_ = std::make_shared<std::mutex>();
 };
 } // namespace OHOS::CloudData
 #endif // OHOS_DISTRIBUTED_DATA_SERVICES_CLOUD_SYNC_MANAGER_H

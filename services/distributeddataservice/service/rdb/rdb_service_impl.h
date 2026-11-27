@@ -325,6 +325,7 @@ private:
         StoreInfo &storeInfo, std::shared_ptr<RdbQuery> rdbQuery);
 
     static Details HandleGenDetails(const DistributedData::GenDetails &details);
+    static Details ConvertDetailsCode(const DistributedData::GenDetails &details);
 
     static void UpdateSchemaMeta(const std::string &bundleName, int32_t user, int32_t index);
 

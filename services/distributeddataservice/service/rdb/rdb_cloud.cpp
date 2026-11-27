@@ -226,6 +226,15 @@ DBStatus RdbCloud::ConvertStatus(DistributedData::GeneralError error)
     return DBStatus::CLOUD_ERROR;
 }
 
+ErrorDetail RdbCloud::GetErrorDetail() const
+{
+    if (cloudDB_ == nullptr) {
+        return {};
+    }
+    auto [code, detail] = cloudDB_->GetErrorDetail();
+    return {code, detail};
+}
+
 std::pair<RdbCloud::QueryNodes, DistributedData::GeneralError> RdbCloud::ConvertQuery(RdbCloud::DBVBucket& extend)
 {
     auto it = extend.find(TYPE_FIELD);

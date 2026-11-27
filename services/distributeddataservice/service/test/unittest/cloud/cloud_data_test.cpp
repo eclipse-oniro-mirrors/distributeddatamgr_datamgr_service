@@ -461,7 +461,8 @@ void CloudDataTest::TearDownTestCase()
 {
     // Join callbacks before restoring the account delegate they may still use.
     executor_.reset();
-    cloudServiceImpl_->syncManager_.Bind(nullptr);
+    cloudServiceImpl_->syncManager_->executor_.reset();
+    cloudServiceImpl_->syncManager_->Bind(nullptr);
     cloudServiceImpl_->executor_.reset();
     AccountDelegate::instance_ = originalAccount_;
     accountMock_.reset();
@@ -3421,7 +3422,7 @@ HWTEST_F(CloudDataTest, OnAppUninstall_DeletesCloudLastSyncInfoRecords, TestSize
     EXPECT_TRUE(MetaDataManager::GetInstance().SaveMeta(
         CloudLastSyncInfo::GetKey(userId, TEST_CLOUD_BUNDLE, TEST_CLOUD_DATABASE_ALIAS_2), lastSyncInfo, true));
     Querykey queryKey{ userId, TEST_CLOUD_ID, TEST_CLOUD_BUNDLE, TEST_CLOUD_DATABASE_ALIAS_1 };
-    cloudServiceImpl_->syncManager_.lastSyncInfos_.Compute(
+    cloudServiceImpl_->syncManager_->lastSyncInfos_.Compute(
         queryKey, [&lastSyncInfo](const Querykey &, std::map<uint64_t, CloudLastSyncInfo> &val) {
             val[1] = lastSyncInfo;
             return true;
@@ -3430,7 +3431,7 @@ HWTEST_F(CloudDataTest, OnAppUninstall_DeletesCloudLastSyncInfoRecords, TestSize
     auto ret = cloudStatic.OnAppUninstall(TEST_CLOUD_BUNDLE, userId, index);
     EXPECT_EQ(ret, E_OK);
 
-    auto result = cloudServiceImpl_->syncManager_.lastSyncInfos_.Find(queryKey);
+    auto result = cloudServiceImpl_->syncManager_->lastSyncInfos_.Find(queryKey);
     EXPECT_FALSE(result.first);
     std::vector<CloudLastSyncInfo> remain;
     EXPECT_TRUE(MetaDataManager::GetInstance().LoadMeta(
@@ -4108,60 +4109,8 @@ HWTEST_F(CloudDataTest, ConvertGenDetailsCode, TestSize.Level0)
 }
 
 /**
-* @tc.name: ConvertValidGeneralCode
-* @tc.desc: Test ConvertValidGeneralCode function.
-* @tc.type: FUNC
-* @tc.require:
+ * placeholder for removed GetStoreErrorMessage test (moved to CloudSyncUtilsTest)
  */
-HWTEST_F(CloudDataTest, GetValidGeneralCode, TestSize.Level0)
-{
-    auto ret = CloudData::SyncManager::ConvertValidGeneralCode(E_OK);
-    EXPECT_TRUE(ret == E_OK);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_ERROR);
-    EXPECT_TRUE(ret == E_ERROR);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_NETWORK_ERROR);
-    EXPECT_TRUE(ret == E_NETWORK_ERROR);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_CLOUD_DISABLED);
-    EXPECT_TRUE(ret == E_CLOUD_DISABLED);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_LOCKED_BY_OTHERS);
-    EXPECT_TRUE(ret == E_LOCKED_BY_OTHERS);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_RECODE_LIMIT_EXCEEDED);
-    EXPECT_TRUE(ret == E_RECODE_LIMIT_EXCEEDED);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_NO_SPACE_FOR_ASSET);
-    EXPECT_TRUE(ret == E_NO_SPACE_FOR_ASSET);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_BLOCKED_BY_NETWORK_STRATEGY);
-    EXPECT_TRUE(ret == E_BLOCKED_BY_NETWORK_STRATEGY);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_BUSY);
-    EXPECT_TRUE(ret == E_ERROR);
-    ret = CloudData::SyncManager::ConvertValidGeneralCode(E_SYNC_TASK_MERGED);
-    EXPECT_TRUE(ret == E_ERROR);
-}
-
-/**
-* @tc.name: GetStoreErrorMessage
-* @tc.desc: Test GetStoreErrorMessage function for each error code branch.
-* @tc.type: FUNC
-* @tc.require:
-*/
-HWTEST_F(CloudDataTest, GetStoreErrorMessage, TestSize.Level0)
-{
-    auto msg = CloudData::SyncManager::GetStoreErrorMessage(E_UNOPENED);
-    EXPECT_TRUE(msg == "{\"code\":10001,\"msg\":\"store open failed\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_SCREEN_LOCKED);
-    EXPECT_TRUE(msg == "{\"code\":10002,\"msg\":\"screen locked\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_USER_LOCKED);
-    EXPECT_TRUE(msg == "{\"code\":10003,\"msg\":\"user not verified\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_USER_DEACTIVATING);
-    EXPECT_TRUE(msg == "{\"code\":10004,\"msg\":\"user deactivating\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_NOT_SUPPORT);
-    EXPECT_TRUE(msg == "{\"code\":10005,\"msg\":\"cloud server not initialized\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_GET_CLOUD_USER_INFO);
-    EXPECT_TRUE(msg == "{\"code\":10006,\"msg\":\"cloud user info unavailable\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_ERROR);
-    EXPECT_TRUE(msg == "{\"code\":10999,\"msg\":\"unknown error\"}");
-    msg = CloudData::SyncManager::GetStoreErrorMessage(E_BUSY);
-    EXPECT_TRUE(msg == "{\"code\":10999,\"msg\":\"unknown error\"}");
-}
 
 /**
 * @tc.name: StrategyInfo
@@ -4267,7 +4216,7 @@ HWTEST_F(CloudDataTest, SetCloudConflictHandler, TestSize.Level1)
 {
     CloudData::SyncManager syncManager;
     auto ret = syncManager.SetCloudConflictHandler(nullptr);
-    EXPECT_EQ(ret, E_ERROR);
+    EXPECT_EQ(ret, E_DB_ERROR);
     ret = syncManager.SetCloudConflictHandler(std::make_shared<GeneralStoreMock>());
     EXPECT_EQ(ret, E_OK);
 }
@@ -4632,7 +4581,7 @@ HWTEST_F(CloudDataTest, IsValid_AutoSync_UserUnverified, TestSize.Level0)
     cloud.apps[TEST_CLOUD_BUNDLE] = std::move(appInfo);
     MetaDataManager::GetInstance().SaveMeta(cloud.GetKey(), cloud, true);
     auto code = sync.IsValid(info, cloud);
-    EXPECT_EQ(code, E_ERROR);
+    EXPECT_EQ(code, E_USER_LOCKED);
 }
 
 /**
@@ -4658,7 +4607,7 @@ HWTEST_F(CloudDataTest, IsValid_ManualSync_UserUnverified, TestSize.Level0)
     cloud.apps[TEST_CLOUD_BUNDLE] = std::move(appInfo);
     MetaDataManager::GetInstance().SaveMeta(cloud.GetKey(), cloud, true);
     auto code = sync.IsValid(info, cloud);
-    EXPECT_EQ(code, E_ERROR);
+    EXPECT_EQ(code, E_USER_LOCKED);
 }
 
 /**

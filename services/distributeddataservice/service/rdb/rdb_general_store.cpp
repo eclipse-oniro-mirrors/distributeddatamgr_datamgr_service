@@ -39,6 +39,8 @@
 #include "rdb_common_utils.h"
 #include "relational_store_manager.h"
 #include "relational_store_cursor.h"
+#include "cloud/cloud_sync_utils.h"
+#include "serializable/serializable.h"
 #include "snapshot/bind_event.h"
 #include "sync_mgr/sync_mgr.h"
 #include "utils/anonymous.h"
@@ -359,30 +361,39 @@ int32_t RdbGeneralStore::Bind(const std::map<uint32_t, std::tuple<Database, Bind
     if (bindInfo.db_ == nullptr || bindInfo.loader_ == nullptr) {
         return GeneralError::E_INVALID_ARGS;
     }
-
     if (isBound_.exchange(true)) {
         return GeneralError::E_OK;
     }
+    auto [rdbCloud, loader] = PrepareBindResources(bindInfo);
+    return RegisterCloudDelegate(database, config, rdbCloud, loader);
+}
 
+RdbGeneralStore::PrepareResult RdbGeneralStore::PrepareBindResources(BindInfo &bindInfo)
+{
     BindEvent::BindEventInfo eventInfo;
     eventInfo.tokenId = meta_.tokenId;
     eventInfo.bundleName = meta_.bundleName;
     eventInfo.storeName = meta_.storeId;
     eventInfo.user = atoi(meta_.user.c_str());
     eventInfo.instanceId = meta_.instanceId;
-
     auto evt = std::make_unique<BindEvent>(BindEvent::BIND_SNAPSHOT, std::move(eventInfo));
     EventCenter::GetInstance().PostEvent(std::move(evt));
     auto snapshots = GetSnapshots();
     std::shared_ptr<RdbCloud> rdbCloud = std::make_shared<RdbCloud>(bindInfo.db_, snapshots);
     bindInfo.loader_->SetStoreMetaKey(meta_.GetKey());
-    std::shared_ptr<RdbAssetLoader> loader = std::make_shared<RdbAssetLoader>(bindInfo.loader_, std::move(snapshots));
+    std::shared_ptr<RdbAssetLoader> loader =
+        std::make_shared<RdbAssetLoader>(bindInfo.loader_, std::move(snapshots));
     {
         std::unique_lock<decltype(rwMutex_)> lock(rwMutex_);
         bindInfo_ = std::move(bindInfo);
         rdbCloud_ = rdbCloud;
     }
+    return { rdbCloud, loader };
+}
 
+int32_t RdbGeneralStore::RegisterCloudDelegate(const Database &database, const CloudConfig &config,
+    std::shared_ptr<RdbCloud> rdbCloud, std::shared_ptr<RdbAssetLoader> loader)
+{
     DistributedDB::CloudSyncConfig dbConfig;
     dbConfig.maxUploadCount = config.maxNumber;
     dbConfig.maxUploadSize = config.maxSize;
@@ -402,7 +413,19 @@ int32_t RdbGeneralStore::Bind(const std::map<uint32_t, std::tuple<Database, Bind
     delegate_->SetIAssetLoader(loader);
     delegate_->SetCloudDbSchema(std::move(schema));
     delegate_->SetCloudSyncConfig(dbConfig);
-
+    delegate_->RegisterAssetDownloadFailCallback(
+        [bundleName = meta_.bundleName, storeName = meta_.storeId](
+            const std::string &tableName, const DistributedDB::ErrorDetail &errorDetail) {
+            ZLOGW("asset download failed, tableName:%{public}s, code:%{public}u",
+                Anonymous::Change(tableName).c_str(), errorDetail.detailCode);
+            ArkDataFaultMsg msg = { .faultType = FT_CLOUD_SYNC,
+                .bundleName = bundleName,
+                .moduleName = ModuleName::RDB_STORE,
+                .storeName = storeName,
+                .errorType = static_cast<int32_t>(errorDetail.detailCode) + GeneralStore::CLOUD_ERR_OFFSET,
+                .appendixMsg = "asset download failed, tableName:" + Anonymous::Change(tableName) };
+            Reporter::GetInstance()->CloudSyncFault()->Report(msg);
+        });
     syncNotifyFlag_ |= CLOUD_SYNC_FLAG;
     return GeneralError::E_OK;
 }
@@ -1019,54 +1042,61 @@ RdbGeneralStore::DBBriefCB RdbGeneralStore::GetDBBriefCB(DetailAsync async)
     };
 }
 
+void RdbGeneralStore::FillSyncDetail(GenProgressDetail &detail, const SyncProcess &process,
+    const SyncDetailContext &ctx)
+{
+    bool isDownload = false;
+    detail.progress = process.process;
+    detail.code = ConvertStatus(process.errCode);
+    uint32_t rawDetailCode = static_cast<uint32_t>(process.cloudErrorInfo.detailCode);
+    detail.dbCode = CloudSyncUtils::ResolveDbCode(rawDetailCode, process.errCode);
+    detail.detailCode = static_cast<int32_t>(rawDetailCode);
+    detail.cloudAction = static_cast<CloudErrorAction>(process.cloudErrorInfo.cloudAction);
+    detail.message = CloudSyncUtils::ResolveMessage(
+        BuildErrorMessage(detail.detailCode, process.cloudErrorInfo.errorMessage), detail.code);
+    uint32_t totalCount = 0;
+    for (auto [key, value] : process.tableProcess) {
+        auto &table = detail.details[key];
+        table.upload.total = value.upLoadInfo.total;
+        table.upload.success = value.upLoadInfo.successCount;
+        table.upload.failed = value.upLoadInfo.failCount;
+        table.upload.untreated = table.upload.total - table.upload.success - table.upload.failed;
+        totalCount += table.upload.total;
+        isDownload = table.download.total > 0;
+        table.download.total = value.downLoadInfo.total;
+        table.download.success = value.downLoadInfo.successCount;
+        table.download.failed = value.downLoadInfo.failCount;
+        table.download.untreated = table.download.total - table.download.success - table.download.failed;
+        detail.changeCount = (process.process == FINISHED)
+                                 ? value.downLoadInfo.insertCount + value.downLoadInfo.updateCount +
+                                       value.downLoadInfo.deleteCount
+                                 : 0;
+        totalCount += table.download.total;
+    }
+    if (process.process == FINISHED) {
+        RdbGeneralStore::OnSyncFinish(ctx.storeInfo, ctx.flag, ctx.syncMode, ctx.syncId);
+    } else {
+        RdbGeneralStore::OnSyncStart(ctx.storeInfo, ctx.flag, ctx.syncMode, ctx.syncId, totalCount);
+    }
+    if (isDownload && (process.process == FINISHED || process.process == PROCESSING) && ctx.rdbCloud != nullptr &&
+        (ctx.rdbCloud->GetLockFlag() & RdbCloud::FLAG::APPLICATION)) {
+        ctx.rdbCloud->LockCloudDB(RdbCloud::FLAG::APPLICATION);
+    }
+}
+
 RdbGeneralStore::DBProcessCB RdbGeneralStore::GetDBProcessCB(DetailAsync async, uint32_t syncMode, SyncId syncId,
     uint32_t highMode)
 {
-    return [async, autoAsync = GetAsync(), highMode, storeInfo = GetStoreInfo(), flag = syncNotifyFlag_, syncMode,
-               syncId, rdbCloud = GetRdbCloud()](const std::map<std::string, SyncProcess> &processes) mutable {
+    SyncDetailContext detailCtx = { GetStoreInfo(), syncNotifyFlag_, syncMode, syncId, GetRdbCloud() };
+    return [async, autoAsync = GetAsync(), highMode, detailCtx](
+        const std::map<std::string, SyncProcess> &processes) mutable {
         DistributedData::GenDetails details;
         for (auto &[id, process] : processes) {
-            bool isDownload = false;
-            auto &detail = details[id];
-            detail.progress = process.process;
-            detail.code = ConvertStatus(process.errCode);
-            detail.dbCode = process.errCode;
-            detail.cloudAction = static_cast<CloudErrorAction>(process.cloudErrorInfo.cloudAction);
-            detail.message = process.cloudErrorInfo.errorMessage;
-            uint32_t totalCount = 0;
-            for (auto [key, value] : process.tableProcess) {
-                auto &table = detail.details[key];
-                table.upload.total = value.upLoadInfo.total;
-                table.upload.success = value.upLoadInfo.successCount;
-                table.upload.failed = value.upLoadInfo.failCount;
-                table.upload.untreated = table.upload.total - table.upload.success - table.upload.failed;
-                totalCount += table.upload.total;
-                isDownload = table.download.total > 0;
-                table.download.total = value.downLoadInfo.total;
-                table.download.success = value.downLoadInfo.successCount;
-                table.download.failed = value.downLoadInfo.failCount;
-                table.download.untreated = table.download.total - table.download.success - table.download.failed;
-                detail.changeCount = (process.process == FINISHED)
-                                         ? value.downLoadInfo.insertCount + value.downLoadInfo.updateCount +
-                                               value.downLoadInfo.deleteCount
-                                         : 0;
-                totalCount += table.download.total;
-            }
-            if (process.process == FINISHED) {
-                RdbGeneralStore::OnSyncFinish(std::move(storeInfo), flag, syncMode, syncId);
-            } else {
-                RdbGeneralStore::OnSyncStart(std::move(storeInfo), flag, syncMode, syncId, totalCount);
-            }
-
-            if (isDownload && (process.process == FINISHED || process.process == PROCESSING) && rdbCloud != nullptr &&
-                (rdbCloud->GetLockFlag() & RdbCloud::FLAG::APPLICATION)) {
-                rdbCloud->LockCloudDB(RdbCloud::FLAG::APPLICATION);
-            }
+            FillSyncDetail(details[id], process, detailCtx);
         }
         if (async) {
             async(details);
         }
-
         if (highMode == AUTO_SYNC_MODE && autoAsync &&
             (details.empty() || details.begin()->second.code != E_SYNC_TASK_MERGED)) {
             autoAsync(details);
@@ -1439,6 +1469,17 @@ RdbGeneralStore::GenErr RdbGeneralStore::ConvertStatus(DistributedDB::DBStatus s
             break;
     }
     return GenErr::E_ERROR;
+}
+
+std::string RdbGeneralStore::BuildErrorMessage(int32_t detailCode, const std::string &errorMessage)
+{
+    if (detailCode == 0) {
+        return errorMessage;
+    }
+    Serializable::json node;
+    node["code"] = detailCode;
+    node["msg"] = errorMessage;
+    return node.dump();
 }
 
 int32_t RdbGeneralStore::RegisterDetailProgressObserver(GeneralStore::DetailAsync async)

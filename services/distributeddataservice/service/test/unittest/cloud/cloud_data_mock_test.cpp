@@ -704,7 +704,7 @@ HWTEST_F(CloudDataMockTest, GetStore002, TestSize.Level0)
     meta.storeType = MOCK_STORE_TYPE;
     auto [ret, store] = syncManager.GetStore(meta, 0, true); // 0 is SYSTEM_USER
     // fail because no cloud info schema in meta
-    EXPECT_EQ(ret, E_ERROR);
+    EXPECT_EQ(ret, E_GET_APP_SCHEMA);
     result = AutoCache::GetInstance().RegCreator(MOCK_STORE_TYPE, nullptr);
     EXPECT_EQ(result, E_OK);
     AutoCache::GetInstance().CloseStore([&meta](const StoreMetaData &closeMeta) {
@@ -738,7 +738,7 @@ HWTEST_F(CloudDataMockTest, GetStore003, TestSize.Level0)
     meta.storeType = MOCK_STORE_TYPE;
     auto [ret, store] = syncManager.GetStore(meta, 1, true); // 1 is user id
     // fail because no cloud info schema in meta
-    EXPECT_EQ(ret, E_ERROR);
+    EXPECT_EQ(ret, E_GET_APP_SCHEMA);
     result = AutoCache::GetInstance().RegCreator(MOCK_STORE_TYPE, nullptr);
     EXPECT_EQ(result, E_OK);
     AutoCache::GetInstance().CloseStore([&meta](const StoreMetaData &closeMeta) {
@@ -780,8 +780,8 @@ HWTEST_F(CloudDataMockTest, GetStore004, TestSize.Level0)
     // ok because cloud info schema in meta
     EXPECT_EQ(ret, E_OK);
     std::tie(ret, store) = syncManager.GetStore(meta, 1, true); // 1 is user id
-    // fail because no cloud info schema in meta
-    EXPECT_EQ(ret, E_ERROR);
+    // fail because mustBind=true but bindInfos empty (schema exists but empty)
+    EXPECT_EQ(ret, E_NOT_INIT);
     result = AutoCache::GetInstance().RegCreator(MOCK_STORE_TYPE, nullptr);
     EXPECT_EQ(result, E_OK);
     AutoCache::GetInstance().CloseStore([&meta](const StoreMetaData &closeMeta) {

@@ -63,6 +63,7 @@
 #include "store/general_store.h"
 #include "permission_validator.h"
 #include "sync_mgr/sync_mgr.h"
+#include "cloud/cloud_sync_utils.h"
 #include "tokenid_kit.h"
 #include "types_export.h"
 #include "utils/anonymous.h"
@@ -537,7 +538,7 @@ RdbServiceImpl::DetailAsync RdbServiceImpl::GetCallbacks(uint32_t tokenId, const
     return [notifiers, storeName](const GenDetails &details) {
         for (const auto &notifier : notifiers) {
             if (notifier != nullptr) {
-                notifier->OnComplete(storeName, HandleGenDetails(details));
+                notifier->OnComplete(storeName, ConvertDetailsCode(details));
             }
         }
     };
@@ -1611,6 +1612,15 @@ Details RdbServiceImpl::HandleGenDetails(const GenDetails &details)
         }
     }
     return dbDetails;
+}
+
+Details RdbServiceImpl::ConvertDetailsCode(const GenDetails &details)
+{
+    Details result = HandleGenDetails(details);
+    for (auto &[id, detail] : result) {
+        detail.code = DistributedData::CloudSyncUtils::ConvertValidGeneralCode(detail.code);
+    }
+    return result;
 }
 
 std::string RdbServiceImpl::RemoveSuffix(const std::string &name)
