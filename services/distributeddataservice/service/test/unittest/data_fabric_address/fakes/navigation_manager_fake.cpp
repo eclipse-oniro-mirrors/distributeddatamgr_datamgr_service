@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "navigation_live_view_monitor.h"
 #include "navigation_manager.h"
 
 namespace {
@@ -56,6 +57,22 @@ int32_t NavigationManager::UnsubscribeNavigationManager()
 {
     g_unsubscribeManagerCount++;
     return g_unsubscribeResult;
+}
+
+bool NavigationManager::OnGeofenceRemoved()
+{
+    return g_locatorHadSubscription;
+}
+
+NavigationLiveViewMonitor &NavigationLiveViewMonitor::GetInstance()
+{
+    static NavigationLiveViewMonitor instance;
+    return instance;
+}
+
+void NavigationLiveViewMonitor::SetGeofenceServiceAlive(bool alive)
+{
+    (void)alive;
 }
 
 bool NavigationManager::OnLocatorRemoved()

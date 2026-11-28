@@ -15,6 +15,8 @@
 
 #include "navigation_passive_location_handler.h"
 
+#include <cinttypes>
+
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_event_dfx.h"
 #include "locator_impl.h"
@@ -32,12 +34,6 @@ using namespace DistributedData;
 const int32_t ON_REMOTE_OBJECT_FAILED_CODE = -1;
 const int32_t LOCATION_NO_POWER_TIME_INTERVAL = 1;
 const int32_t LOCATION_NO_POWER_DISTANCE_INTERVAL = 10;
-// Keep 64 middle waypoints, split evenly between the trip start and end.
-constexpr size_t MAX_REPORT_WAYPOINT_COUNT = 64;
-constexpr size_t START_WINDOW_COUNT = MAX_REPORT_WAYPOINT_COUNT / 2;
-constexpr size_t END_WINDOW_COUNT = MAX_REPORT_WAYPOINT_COUNT - START_WINDOW_COUNT;
-static_assert(START_WINDOW_COUNT + END_WINDOW_COUNT == MAX_REPORT_WAYPOINT_COUNT);
-constexpr size_t MAX_COLLECTED_WAYPOINT_COUNT = MAX_REPORT_WAYPOINT_COUNT + 2;
 
 NavigationPassiveLocationHandler &NavigationPassiveLocationHandler::GetInstance()
 {
@@ -175,28 +171,7 @@ int32_t NavigationPassiveLocationHandler::DoUnsubscribePassiveLocation(
 
 void NavigationPassiveLocationHandler::AddWaypoints(const Waypoint &waypoint)
 {
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints_.push_back(waypoint);
-    if (waypoints_.size() > MAX_COLLECTED_WAYPOINT_COUNT) {
-        // Drop the oldest end-side point, keep the start-side and end-side windows.
-        waypoints_.erase(waypoints_.begin() + START_WINDOW_COUNT + 1);
-        ZLOGD("The collected waypoints exceed %{public}zu, drop the oldest end-side waypoint.",
-            MAX_COLLECTED_WAYPOINT_COUNT);
-    }
-    ZLOGD("AddWaypoints current size:%{public}zu", waypoints_.size());
-}
-
-void NavigationPassiveLocationHandler::ReadWaypoints(std::vector<Waypoint> &waypoints)
-{
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints = waypoints_;
-}
-
-void NavigationPassiveLocationHandler::ClearWaypoints()
-{
-    ZLOGI("ClearWaypoints enter.");
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints_.clear();
+    NavigationLiveViewMonitor::GetInstance().AddWaypointToActiveNavigations(waypoint);
 }
 
 int32_t PassiveLocatingCallback::OnRemoteRequest(
@@ -261,7 +236,9 @@ void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::Loc
         ZLOGD("There is no navigation in progress, ignore the passive location.");
         return;
     }
-    ZLOGD("Passive location report latitude=%{private}.6f, longitude=%{private}.6f", point.latitude, point.longitude);
+    const int64_t timestamp = NavigationCommonUtil::GetNowSecondTimestamp();
+    ZLOGD("Passive location report timestamp=%{public}" PRId64 ", latitude=%{private}.6f, "
+        "longitude=%{private}.6f", timestamp, point.latitude, point.longitude);
     double distanceFromHome = 0.0;
     double distanceFromCompany = 0.0;
     if (!NavigationCommonUtil::GetDistance(point, NavigationLiveViewMonitor::GetInstance().GetHomePoint(),
@@ -276,7 +253,6 @@ void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::Loc
             "the location data is invalid.", DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE);
         return;
     }
-    int64_t timestamp = NavigationCommonUtil::GetNowSecondTimestamp();
     NavigationPassiveLocationHandler::GetInstance().AddWaypoints(Waypoint::FromLocationPoint(point, timestamp));
 }
 } // End of namespace DataFabricAddress

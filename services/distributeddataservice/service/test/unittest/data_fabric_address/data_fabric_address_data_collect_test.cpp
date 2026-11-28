@@ -60,7 +60,7 @@ constexpr size_t START_WINDOW_COUNT = MAX_WAYPOINT_COUNT / 2;
 constexpr size_t END_WINDOW_COUNT = MAX_WAYPOINT_COUNT - START_WINDOW_COUNT;
 constexpr size_t MAX_COLLECTED_WAYPOINT_COUNT = MAX_WAYPOINT_COUNT + 2;
 constexpr size_t TRIM_WAYPOINT_COUNT = 100;
-constexpr int64_t STALE_NAVIGATION_SECONDS = 12 * 60 * 60;
+constexpr int64_t STALE_NAVIGATION_SECONDS = 6 * 60 * 60;
 constexpr size_t REPORT_MAX_SIZE = 10240;
 constexpr uint32_t UNKNOWN_TRANSACTION_CODE = 100;
 const std::string TARGET_BUNDLE_NAME = "com.example.test";
@@ -188,6 +188,7 @@ protected:
         auto &monitor = NavigationLiveViewMonitor::GetInstance();
         monitor.isSubscribed_.store(false);
         monitor.isUnsubscribing_.store(false);
+        monitor.geofenceServiceAlive_.store(false);
         monitor.observer_ = nullptr;
         monitor.callback_ = nullptr;
         monitor.homePoint_ = { INVALID_REFERENCE_LAT, INVALID_REFERENCE_LNG };
@@ -200,7 +201,6 @@ protected:
         handler.isSubscribed_.store(false);
         handler.stopFailed_.store(false);
         handler.passiveCallback_ = nullptr;
-        handler.ClearWaypoints();
     }
 
     static sptr<LiveViewObserverImpl> CreateMonitorObserver()
@@ -266,9 +266,28 @@ protected:
 
     static size_t GetWaypointCount()
     {
+        auto &monitor = NavigationLiveViewMonitor::GetInstance();
+        if (monitor.observer_ == nullptr) {
+            return 0;
+        }
+        size_t count = 0;
+        for (const auto &entry : monitor.observer_->activeRecords_) {
+            count += entry.second.waypoints.size();
+        }
+        return count;
+    }
+
+    static std::vector<Waypoint> ReadActiveWaypoints()
+    {
         std::vector<Waypoint> waypoints;
-        NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(waypoints);
-        return waypoints.size();
+        auto &monitor = NavigationLiveViewMonitor::GetInstance();
+        if (monitor.observer_ == nullptr) {
+            return waypoints;
+        }
+        for (const auto &entry : monitor.observer_->activeRecords_) {
+            waypoints.insert(waypoints.end(), entry.second.waypoints.begin(), entry.second.waypoints.end());
+        }
+        return waypoints;
     }
 
     static void WriteLiveViewEvent(MessageParcel &data, int32_t eventType, const std::string &bundleName)
@@ -332,6 +351,12 @@ protected:
             const double coordinate = static_cast<double>(i);
             callback.OnLocationReport(std::make_unique<Location::Location>(coordinate, coordinate));
         }
+    }
+
+    static void ReportLocationPointAt(double latitude, double longitude)
+    {
+        PassiveLocatingCallback callback;
+        callback.OnLocationReport(std::make_unique<Location::Location>(latitude, longitude));
     }
 };
 
@@ -519,6 +544,33 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     EXPECT_EQ(monitor.GetHomePoint().latitude, homePoint.latitude);
     EXPECT_EQ(monitor.GetCompanyPoint().longitude, companyPoint.longitude);
     EXPECT_EQ(g_fakeSubscribeCount, 1);
+}
+
+/**
+ * @tc.name: NavigationLiveViewMonitor_SubscribeNavigationLiveView_GeofenceOffline_Resubscribes
+ * @tc.desc: Test a subscribed monitor whose geofence service was killed resubscribes the live view
+ *           instead of faking a success, and the alive flag is restored after the resubscription.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest,
+    NavigationLiveViewMonitor_SubscribeNavigationLiveView_GeofenceOffline_Resubscribes, TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    ASSERT_EQ(SubscribeMonitor(MakeCallbackStub()), RUN_OK);
+    ASSERT_TRUE(monitor.geofenceServiceAlive_.load());
+    ASSERT_EQ(g_fakeSubscribeCount, 1);
+
+    monitor.geofenceServiceAlive_.store(false);
+    sptr<TestDataFabricAddressCallbackStub> secondCallback = MakeCallbackStub();
+
+    int32_t result = monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), secondCallback);
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(monitor.isSubscribed_.load());
+    EXPECT_TRUE(monitor.geofenceServiceAlive_.load());
+    EXPECT_EQ(g_fakeSubscribeCount, 2);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == secondCallback.GetRefPtr());
 }
 
 /**
@@ -974,17 +1026,16 @@ HWTEST_F(NavigationLiveViewObserverTest,
 }
 
 /**
- * @tc.name: NavigationLiveViewObserver_OnRemoteRequest_StartEvent_ClearWaypoints
+ * @tc.name: NavigationLiveViewObserver_OnRemoteRequest_StartEvent_RecordsNavigation
  * @tc.desc: Test OnRemoteRequest handles a complete navigation start event.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(NavigationLiveViewObserverTest,
-    NavigationLiveViewObserver_OnRemoteRequest_StartEvent_ClearWaypoints, TestSize.Level0)
+    NavigationLiveViewObserver_OnRemoteRequest_StartEvent_RecordsNavigation, TestSize.Level0)
 {
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
-    AddTestWaypoints(2);
     auto observer = NavigationLiveViewMonitor::GetInstance().observer_;
     ASSERT_TRUE(observer != nullptr);
     MessageParcel data;
@@ -1032,21 +1083,6 @@ HWTEST_F(NavigationLiveViewObserverTest,
 }
 
 /**
- * @tc.name: NavigationLiveViewObserver_OnLiveViewChanged_StartEvent_ClearWaypoints
- * @tc.desc: Test HandleLiveViewStart records the navigation start and clears the stale waypoints.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(NavigationLiveViewObserverTest,
-    NavigationLiveViewObserver_OnLiveViewChanged_StartEvent_ClearWaypoints, TestSize.Level0)
-{
-    AddTestWaypoints(3);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
-    EXPECT_EQ(GetWaypointCount(), 0u);
-}
-
-/**
  * @tc.name: NavigationLiveViewObserver_OnLiveViewChanged_DuplicateStart_KeepWaypoints
  * @tc.desc: Test a duplicated navigation start event does not reset the recorded navigation.
  * @tc.type: FUNC
@@ -1055,21 +1091,22 @@ HWTEST_F(NavigationLiveViewObserverTest,
 HWTEST_F(NavigationLiveViewObserverTest,
     NavigationLiveViewObserver_OnLiveViewChanged_DuplicateStart_KeepWaypoints, TestSize.Level0)
 {
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    StartNavigation();
     AddTestWaypoints(2);
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    ASSERT_EQ(GetWaypointCount(), 2u);
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_START));
     EXPECT_EQ(GetWaypointCount(), 2u);
+    EXPECT_TRUE(HasActiveNavigation());
 }
 
 /**
- * @tc.name: NavigationLiveViewObserver_OnLiveViewChanged_StaleStartRecord_ReplaceAndClearWaypoints
- * @tc.desc: Test a start event after the active record expired replaces the stale record and clears the waypoints.
+ * @tc.name: NavigationLiveViewObserver_OnLiveViewChanged_StaleStartRecord_ReplacedWithEmptyWaypoints
+ * @tc.desc: Test a start event after the active record expired replaces the stale record with an empty one.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(NavigationLiveViewObserverTest,
-    NavigationLiveViewObserver_OnLiveViewChanged_StaleStartRecord_ReplaceAndClearWaypoints, TestSize.Level0)
+    NavigationLiveViewObserver_OnLiveViewChanged_StaleStartRecord_ReplacedWithEmptyWaypoints, TestSize.Level0)
 {
     const int64_t staleStartTimestamp = TEST_TIMESTAMP;
     const int64_t newStartTimestamp = staleStartTimestamp + STALE_NAVIGATION_SECONDS + 1;
@@ -1111,11 +1148,15 @@ HWTEST_F(NavigationLiveViewObserverTest,
 {
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
+    StartNavigation();
     AddTestWaypoints(2);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME));
+    ASSERT_EQ(GetWaypointCount(), 2u);
+    LiveViewEvent endOther = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME);
+    endOther.notificationId = TEST_NOTIFICATION_ID + 1;
+    NavigationLiveViewMonitor::GetInstance().observer_->OnLiveViewChanged(endOther);
     EXPECT_EQ(callback->callCount, 0);
     EXPECT_EQ(GetWaypointCount(), 2u);
+    EXPECT_TRUE(HasActiveNavigation());
 }
 
 /*
@@ -1203,10 +1244,9 @@ HWTEST_F(NavigationLiveViewObserverTest,
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
     DataFabricAddressTest::SetShortDistanceResult(false);
     DataFabricAddressTest::SetGetDistanceResults(true, LARGE_DISTANCE, LARGE_DISTANCE);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_START));
     AddTestWaypoints(3);
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_END));
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastCode, StatusCode::FAILURE);
     EXPECT_EQ(GetWaypointCount(), 0u);
@@ -1224,10 +1264,9 @@ HWTEST_F(NavigationLiveViewObserverTest,
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
     DataFabricAddressTest::SetGetDistanceResult(false, 0.0);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_START));
     AddTestWaypoints(3);
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_END));
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastCode, StatusCode::FAILURE);
     EXPECT_EQ(GetWaypointCount(), 0u);
@@ -1245,10 +1284,9 @@ HWTEST_F(NavigationLiveViewObserverTest,
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
     DataFabricAddressTest::SetGetDistanceCallResults(true, false);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_START));
     AddTestWaypoints(3);
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_END));
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastCode, StatusCode::FAILURE);
     EXPECT_EQ(GetWaypointCount(), 0u);
@@ -1303,10 +1341,9 @@ HWTEST_F(NavigationLiveViewObserverTest,
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     ASSERT_EQ(SubscribeMonitor(callback), RUN_OK);
     DataFabricAddressTest::SetGetDistanceResults(true, LARGE_DISTANCE, SMALL_DISTANCE);
-    LiveViewObserverImpl observer;
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_START));
     AddTestWaypoints(3);
-    observer.OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME));
+    ASSERT_TRUE(SendLiveViewEvent(LiveViewEventType::LIVE_VIEW_END));
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
     EXPECT_FALSE(callback->lastResult.empty());
@@ -1407,18 +1444,21 @@ HWTEST_F(NavigationLiveViewObserverTest,
     ReportLocationPoints(MIN_WAYPOINT_COUNT);
     ASSERT_EQ(GetWaypointCount(), MIN_WAYPOINT_COUNT);
     LiveViewObserverImpl observer;
+    std::vector<Waypoint> waypoints = ReadActiveWaypoints();
+    const std::string recordKey = TARGET_BUNDLE_NAME + "#" + std::to_string(TEST_NOTIFICATION_ID);
     std::string result;
     // Control: the same collected points with a target bundle name pass every other reporting check.
-    ASSERT_TRUE(observer.ConstructReportResult(TEST_TIMESTAMP, TARGET_BUNDLE_NAME, result));
+    ASSERT_TRUE(observer.ConstructReportResult(TEST_TIMESTAMP, TARGET_BUNDLE_NAME, recordKey, waypoints, result));
     ASSERT_LT(result.size(), REPORT_MAX_SIZE);
     // Grow the bundle name so the payload is exactly at the limit.
     const size_t exactBundleNameLength = TARGET_BUNDLE_NAME.size() + (REPORT_MAX_SIZE - result.size());
     const std::string exactBundleName(exactBundleNameLength, 'a');
     std::string exactResult;
-    EXPECT_TRUE(observer.ConstructReportResult(TEST_TIMESTAMP, exactBundleName, exactResult));
+    EXPECT_TRUE(observer.ConstructReportResult(TEST_TIMESTAMP, exactBundleName, recordKey, waypoints, exactResult));
     EXPECT_EQ(exactResult.size(), REPORT_MAX_SIZE);
     const std::string oversizeBundleName(exactBundleNameLength + 1, 'a');
-    EXPECT_FALSE(observer.ConstructReportResult(TEST_TIMESTAMP, oversizeBundleName, exactResult));
+    EXPECT_FALSE(observer.ConstructReportResult(TEST_TIMESTAMP, oversizeBundleName, recordKey, waypoints,
+        exactResult));
     // The built payload is what exceeds the limit, so the failure comes from the size guard.
     EXPECT_GT(exactResult.size(), REPORT_MAX_SIZE);
     LogReportObservedResult("5", "true at limit, false above limit");
@@ -1652,6 +1692,78 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
 }
 
 /**
+ * @tc.name: NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailedLocatorNull_KeepsRetryState
+ * @tc.desc: Test a subscribe after a failed stop keeps the retry state when the locator is still unavailable.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationPassiveLocationHandlerTest,
+    NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailedLocatorNull_KeepsRetryState,
+    TestSize.Level0)
+{
+    auto &handler = NavigationPassiveLocationHandler::GetInstance();
+    ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    DataFabricAddressTest::SetStopLocatingResult(1);
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
+    ASSERT_FALSE(handler.isSubscribed_.load());
+    ASSERT_TRUE(handler.stopFailed_.load());
+    ASSERT_TRUE(handler.passiveCallback_ != nullptr);
+
+    DataFabricAddressTest::SetLocatorNull(true);
+    EXPECT_EQ(handler.SubscribePassiveLocation(), INTERNAL_EXCEPTION);
+    EXPECT_FALSE(handler.isSubscribed_.load());
+    EXPECT_TRUE(handler.stopFailed_.load());
+    EXPECT_TRUE(handler.passiveCallback_ != nullptr);
+    EXPECT_EQ(DataFabricAddressTest::GetStartLocatingCount(), 1);
+}
+
+/**
+ * @tc.name: NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailedCleanupFailed_StartsAgain
+ * @tc.desc: Test a subscribe after a failed stop still starts locating when the stale cleanup fails.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationPassiveLocationHandlerTest,
+    NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailedCleanupFailed_StartsAgain,
+    TestSize.Level0)
+{
+    auto &handler = NavigationPassiveLocationHandler::GetInstance();
+    ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    DataFabricAddressTest::SetStopLocatingResult(1);
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
+    ASSERT_FALSE(handler.isSubscribed_.load());
+    ASSERT_TRUE(handler.stopFailed_.load());
+
+    DataFabricAddressTest::SetStopLocatingResult(1);
+    DataFabricAddressTest::SetStartLocatingResult(0);
+    EXPECT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    EXPECT_TRUE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.stopFailed_.load());
+    EXPECT_EQ(DataFabricAddressTest::GetStartLocatingCount(), 2);
+    EXPECT_EQ(DataFabricAddressTest::GetStopLocatingCount(), 2);
+}
+
+/**
+ * @tc.name: NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailedNullCallback_ClearsState
+ * @tc.desc: Test the failed stop state is cleared when the kept callback is already null.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationPassiveLocationHandlerTest,
+    NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailedNullCallback_ClearsState, TestSize.Level0)
+{
+    auto &handler = NavigationPassiveLocationHandler::GetInstance();
+    handler.isSubscribed_.store(false);
+    handler.stopFailed_.store(true);
+    handler.passiveCallback_ = nullptr;
+
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), RUN_OK);
+    EXPECT_FALSE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.stopFailed_.load());
+    EXPECT_EQ(DataFabricAddressTest::GetStopLocatingCount(), 0);
+}
+
+/**
  * @tc.name: NavigationPassiveLocationHandler_UnsubscribePassiveLocation_ValidInput_ResetState
  * @tc.desc: Test UnsubscribePassiveLocation clears the state when stopping the locating succeeds.
  * @tc.type: FUNC
@@ -1725,41 +1837,37 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
 }
 
 /**
- * @tc.name: NavigationPassiveLocationHandler_Waypoints_AddReadClear_WorkAsExpected
- * @tc.desc: Test AddWaypoints, ReadWaypoints and ClearWaypoints.
+ * @tc.name: WaypointPolicy_Append_KeepsInsertionOrder
+ * @tc.desc: Test the shared waypoint policy appends the points in order.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(NavigationPassiveLocationHandlerTest,
-    NavigationPassiveLocationHandler_Waypoints_AddReadClear_WorkAsExpected, TestSize.Level0)
+HWTEST_F(NavigationPassiveLocationHandlerTest, WaypointPolicy_Append_KeepsInsertionOrder, TestSize.Level0)
 {
-    auto &handler = NavigationPassiveLocationHandler::GetInstance();
-    handler.AddWaypoints({ 1, 31.0, 121.0 });
-    handler.AddWaypoints({ 2, 31.1, 121.1 });
     std::vector<Waypoint> waypoints;
-    handler.ReadWaypoints(waypoints);
+    WaypointPolicy::Append(waypoints, { 1, 31.0, 121.0 });
+    WaypointPolicy::Append(waypoints, { 2, 31.1, 121.1 });
     ASSERT_EQ(waypoints.size(), 2u);
     EXPECT_EQ(waypoints.front().timestamp, 1);
     EXPECT_EQ(waypoints.back().longitude, 121.1);
-    handler.ClearWaypoints();
-    handler.ReadWaypoints(waypoints);
-    EXPECT_TRUE(waypoints.empty());
 }
 
 /**
- * @tc.name: NavigationPassiveLocationHandler_AddWaypoints_ExceedMaximum_KeepsBothEnds
- * @tc.desc: Test AddWaypoints bounds the collected waypoints and keeps the points near both the trip
+ * @tc.name: WaypointPolicy_Append_ExceedMaximum_KeepsBothEnds
+ * @tc.desc: Test the shared waypoint policy bounds the buffer and keeps the points near both the trip
  *           start and the trip end.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(NavigationPassiveLocationHandlerTest,
-    NavigationPassiveLocationHandler_AddWaypoints_ExceedMaximum_KeepsBothEnds, TestSize.Level0)
+    WaypointPolicy_Append_ExceedMaximum_KeepsBothEnds, TestSize.Level0)
 {
     const size_t totalCount = MAX_COLLECTED_WAYPOINT_COUNT + 5;
-    AddTestWaypoints(totalCount);
     std::vector<Waypoint> waypoints;
-    NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(waypoints);
+    for (size_t i = 0; i < totalCount; i++) {
+        WaypointPolicy::Append(waypoints, { static_cast<int64_t>(i), static_cast<double>(i),
+            static_cast<double>(i) });
+    }
     ASSERT_EQ(waypoints.size(), MAX_COLLECTED_WAYPOINT_COUNT);
     // The trip start and the trip end are always kept.
     EXPECT_EQ(waypoints.front().timestamp, 0);
@@ -1865,8 +1973,7 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
     data.WriteDouble(121.4737);
     EXPECT_EQ(callback.OnRemoteRequest(Location::ILocatorCallback::RECEIVE_LOCATION_INFO_EVENT,
         data, reply, option), RUN_OK);
-    std::vector<Waypoint> waypoints;
-    NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(waypoints);
+    std::vector<Waypoint> waypoints = ReadActiveWaypoints();
     ASSERT_EQ(waypoints.size(), 1u);
     EXPECT_EQ(waypoints.front().timestamp, TEST_TIMESTAMP);
     EXPECT_EQ(waypoints.front().latitude, 31.2304);
@@ -1923,8 +2030,7 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
     StartNavigation();
     PassiveLocatingCallback callback;
     callback.OnLocationReport(std::make_unique<Location::Location>(31.2304, 121.4737));
-    std::vector<Waypoint> waypoints;
-    NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(waypoints);
+    std::vector<Waypoint> waypoints = ReadActiveWaypoints();
     ASSERT_EQ(waypoints.size(), 1u);
     EXPECT_EQ(waypoints.front().timestamp, TEST_TIMESTAMP);
     EXPECT_EQ(waypoints.front().latitude, 31.2304);
@@ -2008,8 +2114,7 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
     StartNavigation();
     PassiveLocatingCallback callback;
     callback.OnLocationReport(std::make_unique<Location::Location>(31.2304, 121.4737));
-    std::vector<Waypoint> waypoints;
-    NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(waypoints);
+    std::vector<Waypoint> waypoints = ReadActiveWaypoints();
     ASSERT_EQ(waypoints.size(), 1u);
     EXPECT_EQ(waypoints.front().timestamp, TEST_TIMESTAMP);
     EXPECT_EQ(waypoints.front().latitude, 31.2304);
@@ -2041,7 +2146,6 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
 HWTEST_F(NavigationLiveViewObserverTest,
     NavigationLiveViewObserver_OnLiveViewChanged_StartEvent_ActivatePassiveLocation, TestSize.Level0)
 {
-    AddTestWaypoints(2);
     sptr<LiveViewObserverImpl> observer = CreateMonitorObserver();
     observer->OnLiveViewChanged(MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME));
     EXPECT_TRUE(HasActiveNavigation());
@@ -2364,7 +2468,7 @@ HWTEST_F(NavigationLiveViewObserverTest,
     DataFabricAddressTest::SetShortDistanceResult(false);
     DataFabricAddressTest::SetGetDistanceResults(true, SMALL_DISTANCE, SMALL_DISTANCE);
     ReportLocationPoints(2);
-    ASSERT_EQ(GetWaypointCount(), 2u);
+    ASSERT_EQ(GetWaypointCount(), 4u);
 
     monitor.observer_->OnLiveViewChanged(endA);
 
@@ -2378,6 +2482,221 @@ HWTEST_F(NavigationLiveViewObserverTest,
 }
 
 /**
+ * @tc.name: NavigationLiveViewObserver_OverlappingNavigation_BEndsFirst_ReportsOwnRange
+ * @tc.desc: Test a navigation which ends first reports its own start and waypoints, not the points of
+ *           the still active navigation.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewObserverTest,
+    NavigationLiveViewObserver_OverlappingNavigation_BEndsFirst_ReportsOwnRange, TestSize.Level0)
+{
+    sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
+    PrepareReportScenario(callback);
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    ASSERT_TRUE(monitor.observer_ != nullptr);
+    DataFabricAddressTest::SetShortDistanceResult(false);
+    DataFabricAddressTest::SetGetDistanceResults(true, SMALL_DISTANCE, SMALL_DISTANCE);
+
+    LiveViewEvent startA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME);
+    LiveViewEvent startB = startA;
+    startB.notificationId = TEST_NOTIFICATION_ID + 1;
+    LiveViewEvent endA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME);
+    LiveViewEvent endB = endA;
+    endB.notificationId = TEST_NOTIFICATION_ID + 1;
+
+    DataFabricAddressTest::SetNowSecondTimestamp(1000);
+    monitor.observer_->OnLiveViewChanged(startA);
+    ReportLocationPointAt(1.0, 1.0);
+    ReportLocationPointAt(2.0, 2.0);
+    ReportLocationPointAt(3.0, 3.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(2000);
+    monitor.observer_->OnLiveViewChanged(startB);
+    ReportLocationPointAt(10.0, 10.0);
+    ReportLocationPointAt(11.0, 11.0);
+    ReportLocationPointAt(12.0, 12.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(3000);
+    monitor.observer_->OnLiveViewChanged(endB);
+
+    ASSERT_EQ(callback->callCount, 1);
+    EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":2000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":10"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"endLatitude\":12"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"latitude\":11,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":1,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":2,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":3,\"longitude\""), std::string::npos);
+    EXPECT_TRUE(HasActiveNavigation());
+
+    DataFabricAddressTest::SetNowSecondTimestamp(4000);
+    monitor.observer_->OnLiveViewChanged(endA);
+    ASSERT_EQ(callback->callCount, 2);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":1000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":1"), std::string::npos);
+    EXPECT_FALSE(HasActiveNavigation());
+    EXPECT_EQ(GetWaypointCount(), 0u);
+}
+
+/**
+ * @tc.name: NavigationLiveViewObserver_OverlappingNavigation_AEndsFirst_KeepsBRange
+ * @tc.desc: Test the navigation which ends first does not remove the waypoints of the navigation which
+ *           is still active.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewObserverTest,
+    NavigationLiveViewObserver_OverlappingNavigation_AEndsFirst_KeepsBRange, TestSize.Level0)
+{
+    sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
+    PrepareReportScenario(callback);
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    ASSERT_TRUE(monitor.observer_ != nullptr);
+    DataFabricAddressTest::SetShortDistanceResult(false);
+    DataFabricAddressTest::SetGetDistanceResults(true, SMALL_DISTANCE, SMALL_DISTANCE);
+
+    LiveViewEvent startA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME);
+    LiveViewEvent startB = startA;
+    startB.notificationId = TEST_NOTIFICATION_ID + 1;
+    LiveViewEvent endA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME);
+    LiveViewEvent endB = endA;
+    endB.notificationId = TEST_NOTIFICATION_ID + 1;
+
+    DataFabricAddressTest::SetNowSecondTimestamp(1000);
+    monitor.observer_->OnLiveViewChanged(startA);
+    ReportLocationPointAt(1.0, 1.0);
+    ReportLocationPointAt(2.0, 2.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(2000);
+    monitor.observer_->OnLiveViewChanged(startB);
+    ReportLocationPointAt(10.0, 10.0);
+    ReportLocationPointAt(11.0, 11.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(3000);
+    monitor.observer_->OnLiveViewChanged(endA);
+
+    ASSERT_EQ(callback->callCount, 1);
+    EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":1000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":1"), std::string::npos);
+    EXPECT_TRUE(HasActiveNavigation());
+
+    DataFabricAddressTest::SetNowSecondTimestamp(4000);
+    ReportLocationPointAt(12.0, 12.0);
+    monitor.observer_->OnLiveViewChanged(endB);
+
+    ASSERT_EQ(callback->callCount, 2);
+    EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":2000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":10"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"endLatitude\":12"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"latitude\":11,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":1,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":2,\"longitude\""), std::string::npos);
+    EXPECT_FALSE(HasActiveNavigation());
+    EXPECT_EQ(GetWaypointCount(), 0u);
+}
+
+/**
+ * @tc.name: NavigationLiveViewObserver_LostEnd_SameKeyBeforeStale_MergesIntoExistingRecord
+ * @tc.desc: Test a lost end event and a new start with the same key before the stale threshold merge into
+ *           the existing record. This documents the current limitation until a restart policy is added.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewObserverTest,
+    NavigationLiveViewObserver_LostEnd_SameKeyBeforeStale_MergesIntoExistingRecord, TestSize.Level0)
+{
+    sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
+    PrepareReportScenario(callback);
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    ASSERT_TRUE(monitor.observer_ != nullptr);
+    DataFabricAddressTest::SetShortDistanceResult(false);
+    DataFabricAddressTest::SetGetDistanceResults(true, SMALL_DISTANCE, SMALL_DISTANCE);
+
+    LiveViewEvent start = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME);
+    LiveViewEvent end = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME);
+    DataFabricAddressTest::SetNowSecondTimestamp(1000);
+    monitor.observer_->OnLiveViewChanged(start);
+    ReportLocationPointAt(1.0, 1.0);
+    ReportLocationPointAt(2.0, 2.0);
+
+    // The end event is lost. A new navigation reuses the same key before the stale threshold.
+    DataFabricAddressTest::SetNowSecondTimestamp(2000);
+    monitor.observer_->OnLiveViewChanged(start);
+    EXPECT_EQ(GetWaypointCount(), 2u);
+    ReportLocationPointAt(10.0, 10.0);
+    EXPECT_EQ(GetWaypointCount(), 3u);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(3000);
+    monitor.observer_->OnLiveViewChanged(end);
+    ASSERT_EQ(callback->callCount, 1);
+    EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":1000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":1"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"endLatitude\":10"), std::string::npos);
+    EXPECT_EQ(GetWaypointCount(), 0u);
+}
+
+/**
+ * @tc.name: NavigationLiveViewObserver_LostEnd_NewKey_NewNavigationReportsOwnRange
+ * @tc.desc: Test a lost end event and a new start with a different key keep the old record active but do
+ *           not contaminate the new navigation's report.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewObserverTest,
+    NavigationLiveViewObserver_LostEnd_NewKey_NewNavigationReportsOwnRange, TestSize.Level0)
+{
+    sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
+    PrepareReportScenario(callback);
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    ASSERT_TRUE(monitor.observer_ != nullptr);
+    DataFabricAddressTest::SetShortDistanceResult(false);
+    DataFabricAddressTest::SetGetDistanceResults(true, SMALL_DISTANCE, SMALL_DISTANCE);
+
+    LiveViewEvent startA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_START, TARGET_BUNDLE_NAME);
+    LiveViewEvent startB = startA;
+    startB.notificationId = TEST_NOTIFICATION_ID + 1;
+    LiveViewEvent endA = MakeLiveViewEvent(LiveViewEventType::LIVE_VIEW_END, TARGET_BUNDLE_NAME);
+    LiveViewEvent endB = endA;
+    endB.notificationId = TEST_NOTIFICATION_ID + 1;
+
+    DataFabricAddressTest::SetNowSecondTimestamp(1000);
+    monitor.observer_->OnLiveViewChanged(startA);
+    ReportLocationPointAt(1.0, 1.0);
+    ReportLocationPointAt(2.0, 2.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(2000);
+    monitor.observer_->OnLiveViewChanged(startB);
+    ReportLocationPointAt(10.0, 10.0);
+    ReportLocationPointAt(11.0, 11.0);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(3000);
+    monitor.observer_->OnLiveViewChanged(endB);
+    ASSERT_EQ(callback->callCount, 1);
+    EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":2000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":10"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"endLatitude\":11"), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":1,\"longitude\""), std::string::npos);
+    EXPECT_EQ(callback->lastResult.find("\"latitude\":2,\"longitude\""), std::string::npos);
+    // The lost-end record is still active and also received the points after B started.
+    EXPECT_TRUE(HasActiveNavigation());
+    EXPECT_EQ(GetWaypointCount(), 4u);
+
+    DataFabricAddressTest::SetNowSecondTimestamp(4000);
+    monitor.observer_->OnLiveViewChanged(endA);
+    ASSERT_EQ(callback->callCount, 2);
+    EXPECT_NE(callback->lastResult.find("\"startTimestamp\":1000"), std::string::npos);
+    EXPECT_NE(callback->lastResult.find("\"startLatitude\":1"), std::string::npos);
+    EXPECT_FALSE(HasActiveNavigation());
+    EXPECT_EQ(GetWaypointCount(), 0u);
+}
+
+/**
  * @tc.name: NavigationLiveViewMonitor_UnsubscribeNavigationLiveView_Subscribed_ClearsWaypoints
  * @tc.desc: Test unsubscribing the live view clears the collected waypoints.
  * @tc.type: FUNC
@@ -2386,25 +2705,8 @@ HWTEST_F(NavigationLiveViewObserverTest,
 HWTEST_F(NavigationLiveViewMonitorTest,
     NavigationLiveViewMonitor_UnsubscribeNavigationLiveView_Subscribed_ClearsWaypoints, TestSize.Level0)
 {
-    NavigationPassiveLocationHandler::GetInstance().AddWaypoints(
-        Waypoint::FromLocationPoint({ 31.2304, 121.4737 }, 1));
-    ASSERT_EQ(GetWaypointCount(), 1u);
     ASSERT_EQ(SubscribeMonitor(MakeCallbackStub()), RUN_OK);
-
-    EXPECT_EQ(NavigationLiveViewMonitor::GetInstance().UnsubscribeNavigationLiveView(), RUN_OK);
-
-    EXPECT_EQ(GetWaypointCount(), 0u);
-}
-
-/**
- * @tc.name: NavigationLiveViewMonitor_UnsubscribeNavigationLiveView_NotSubscribed_ClearsWaypoints
- * @tc.desc: Test unsubscribing the live view clears the collected waypoints even when it is not subscribed.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(NavigationLiveViewMonitorTest,
-    NavigationLiveViewMonitor_UnsubscribeNavigationLiveView_NotSubscribed_ClearsWaypoints, TestSize.Level0)
-{
+    StartNavigation();
     NavigationPassiveLocationHandler::GetInstance().AddWaypoints(
         Waypoint::FromLocationPoint({ 31.2304, 121.4737 }, 1));
     ASSERT_EQ(GetWaypointCount(), 1u);

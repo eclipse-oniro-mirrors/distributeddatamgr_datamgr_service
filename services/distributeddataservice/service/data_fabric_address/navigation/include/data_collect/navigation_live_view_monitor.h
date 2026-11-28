@@ -63,18 +63,25 @@ public:
     int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override;
     void OnLiveViewChanged(const LiveViewEvent &event) override;
     bool HasActiveNavigation();
+    void AddWaypoint(const Waypoint &waypoint);
 
 private:
+    struct NavigationRecord {
+        int64_t startTimestamp = 0;
+        std::vector<Waypoint> waypoints;
+    };
+
     void HandleLiveViewStart(const LiveViewEvent &event);
     void HandleLiveViewEnd(const LiveViewEvent &event);
     std::string BuildRecordKey(const std::string &bundleName, int32_t notificationId) const;
-    bool ConstructReportResult(int64_t startTimestamp, const std::string &bundleName, std::string &result);
-    bool IsReportableTrip(const std::vector<Waypoint> &allWaypoints);
+    bool ConstructReportResult(int64_t startTimestamp, const std::string &bundleName,
+        const std::string &recordKey, const std::vector<Waypoint> &waypoints, std::string &result);
+    bool IsReportableTrip(const std::string &recordKey, const std::vector<Waypoint> &allWaypoints);
     bool BuildNavigationResult(int64_t startTimestamp, int64_t endTimestamp, const std::string &bundleName,
         const std::vector<Waypoint> &allWaypoints, std::string &result);
 
     std::mutex mutex_;
-    std::map<std::string, int64_t> activeRecords_;
+    std::map<std::string, NavigationRecord> activeRecords_;
 };
 
 class NavigationLiveViewMonitor {
@@ -87,9 +94,13 @@ public:
         const NativePreferences::LocationPoint &companyPoint);
     int32_t UnsubscribeNavigationLiveView();
     bool HasActiveNavigation();
+    void AddWaypointToActiveNavigations(const Waypoint &waypoint);
     void ReportNavigationData(NativePreferences::StatusCode code, const std::string &result);
     NativePreferences::LocationPoint GetHomePoint();
     NativePreferences::LocationPoint GetCompanyPoint();
+    // Geofence can be loaded back instead of auto-restart, the alive flag gates the subscribed early return.
+    void SetGeofenceServiceAlive(bool alive);
+    bool IsGeofenceServiceAlive();
 private:
     NavigationLiveViewMonitor() = default;
     ~NavigationLiveViewMonitor() = default;
@@ -105,6 +116,8 @@ private:
     std::atomic<bool> isSubscribed_ { false };
     // Set while the geofence unsubscription is in flight, the reports arriving meanwhile are dropped.
     std::atomic<bool> isUnsubscribing_ { false };
+    // Whether the geofence service is online, set by the static acts on SA added/removed callbacks.
+    std::atomic<bool> geofenceServiceAlive_ { false };
     NativePreferences::LocationPoint homePoint_;
     NativePreferences::LocationPoint companyPoint_;
     sptr<LiveViewObserverImpl> observer_ { nullptr };

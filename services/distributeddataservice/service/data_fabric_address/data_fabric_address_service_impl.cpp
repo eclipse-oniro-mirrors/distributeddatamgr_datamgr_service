@@ -21,8 +21,10 @@
 #include "data_fabric_address_event_dfx.h"
 #include "data_fabric_address_types.h"
 #include "ipc_skeleton.h"
+#include "iservice_registry.h"
 #include "log_print.h"
 #include "navigation_common_utils.h"
+#include "navigation_live_view_monitor.h"
 #include "navigation_manager.h"
 #include "system_ability_definition.h"
 
@@ -34,8 +36,11 @@ namespace DataFabricAddress {
 using namespace DistributedData;
 // Maximum count of reference points supported by the commuting scenario
 constexpr size_t NAVIGATION_REFERENCE_POINTS_MAX_COUNT { 2 };
+// Timeout of the blocking load of the geofence service, same as the geofence client's load timeout.
+constexpr int32_t GEOFENCE_LOAD_SA_TIMEOUT_MS { 3000 };
 
 __attribute__((used)) DataFabricAddressServiceImpl::Factory DataFabricAddressServiceImpl::factory_;
+DataFabricAddressServiceImpl::BindInfo DataFabricAddressServiceImpl::binderInfo_;
 
 DataFabricAddressServiceImpl::Factory::Factory()
 {
@@ -50,6 +55,13 @@ DataFabricAddressServiceImpl::Factory::Factory()
 
 DataFabricAddressServiceImpl::Factory::~Factory()
 {
+}
+
+int32_t DataFabricAddressServiceImpl::OnBind(const BindInfo &bindInfo)
+{
+    // Keep the executor pool for the static acts, cached statically, see binderInfo_ in the header.
+    binderInfo_ = bindInfo;
+    return RUN_OK;
 }
 
 bool DataFabricAddressServiceImpl::Factory::IsInited()
@@ -71,6 +83,10 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityAd
             ZLOGI("All needed system ability has been initialized.");
             isInited_ = true;
         }
+    } else if (systemAbilityId == MSDP_GEOFENCE_SERVICE_ID) {
+        // The geofence service can be loaded back instead of auto-restart, mark it online again.
+        NavigationLiveViewMonitor::GetInstance().SetGeofenceServiceAlive(true);
+        ZLOGI("Geofence service added.");
     }
     return RUN_OK;
 }
@@ -88,8 +104,47 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityRe
                 LOCATOR_SA_REMOVED);
         }
         ZLOGI("Locator dependency removed, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
+    } else if (systemAbilityId == MSDP_GEOFENCE_SERVICE_ID) {
+        // 2905 has no auto-restart (sa_profile 2905.json), load it back; the client restores the
+        // subscription itself on load.
+        NavigationLiveViewMonitor::GetInstance().SetGeofenceServiceAlive(false);
+        bool hadSubscription = NavigationManager::GetInstance().OnGeofenceRemoved();
+        if (hadSubscription) {
+            RADAR_REPORT(NOTIFICATION_EVENT, GEOFENCE_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
+                GEOFENCE_SA_REMOVED);
+        }
+        ZLOGI("Geofence dependency removed, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
+        if (!hadSubscription) {
+            return RUN_OK;
+        }
+        // The blocking load runs on the executor pool (OnBind), never on the samgr callback thread.
+        if (binderInfo_.executors == nullptr) {
+            ZLOGW("No executor bound, skip the geofence service load.");
+            return RUN_OK;
+        }
+        binderInfo_.executors->Execute([]() { LoadGeofenceService(); });
     }
     return RUN_OK;
+}
+
+void DataFabricAddressServiceImpl::DataFabricAddressStatic::LoadGeofenceService()
+{
+    auto manager = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (manager == nullptr) {
+        ZLOGE("Get system ability manager failed.");
+        RADAR_REPORT(NOTIFICATION_EVENT, GEOFENCE_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
+            GEOFENCE_SA_LOAD_FAILED);
+        return;
+    }
+    // Blocking load, the caller is freed by the executor pool.
+    auto remoteObject = manager->LoadSystemAbility(MSDP_GEOFENCE_SERVICE_ID, GEOFENCE_LOAD_SA_TIMEOUT_MS);
+    if (remoteObject == nullptr) {
+        ZLOGE("Load geofence service failed.");
+        RADAR_REPORT(NOTIFICATION_EVENT, GEOFENCE_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
+            GEOFENCE_SA_LOAD_FAILED);
+        return;
+    }
+    ZLOGI("Load geofence service success.");
 }
 
 int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& inputParams,

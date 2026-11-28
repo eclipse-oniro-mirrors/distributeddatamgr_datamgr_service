@@ -25,6 +25,7 @@ int32_t g_startLocatingResult = DEFAULT_SUCCESS;
 int32_t g_stopLocatingResult = DEFAULT_SUCCESS;
 int32_t g_startLocatingCount = 0;
 int32_t g_stopLocatingCount = 0;
+OHOS::sptr<OHOS::Location::ILocatorCallback> g_lastStartLocatingCallback;
 int32_t g_lastRequestScenario = DEFAULT_INVALID_VALUE;
 int32_t g_lastRequestTimeInterval = DEFAULT_INVALID_VALUE;
 int32_t g_lastRequestDistanceInterval = DEFAULT_INVALID_VALUE;
@@ -82,7 +83,7 @@ LocationErrCode LocatorImpl::StartLocatingV9(std::unique_ptr<RequestConfig> &req
     sptr<ILocatorCallback> &callback)
 {
     (void)requestConfig;
-    (void)callback;
+    g_lastStartLocatingCallback = callback;
     InvokeLocatingCallHook();
     g_startLocatingCount++;
     return static_cast<LocationErrCode>(g_startLocatingResult);
@@ -121,6 +122,7 @@ void ResetLocationMock()
     g_stopLocatingResult = DEFAULT_SUCCESS;
     g_startLocatingCount = 0;
     g_stopLocatingCount = 0;
+    g_lastStartLocatingCallback = nullptr;
     g_lastRequestScenario = DEFAULT_INVALID_VALUE;
     g_lastRequestTimeInterval = DEFAULT_INVALID_VALUE;
     g_lastRequestDistanceInterval = DEFAULT_INVALID_VALUE;
@@ -169,6 +171,11 @@ int32_t GetStartLocatingCount()
 int32_t GetStopLocatingCount()
 {
     return g_stopLocatingCount;
+}
+
+sptr<Location::ILocatorCallback> GetLastStartLocatingCallback()
+{
+    return g_lastStartLocatingCallback;
 }
 
 int32_t GetLastRequestScenario()

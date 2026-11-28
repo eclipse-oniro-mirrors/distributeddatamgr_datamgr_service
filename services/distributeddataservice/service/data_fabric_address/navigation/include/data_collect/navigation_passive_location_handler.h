@@ -18,7 +18,6 @@
 
 #include <atomic>
 #include <memory>
-#include <vector>
 
 #include <i_locator_callback.h>
 #include <iremote_stub.h>
@@ -46,8 +45,6 @@ public:
     int32_t SubscribePassiveLocation();
     int32_t UnsubscribePassiveLocation();
     void AddWaypoints(const Waypoint &waypoint);
-    void ReadWaypoints(std::vector<Waypoint> &waypoints);
-    void ClearWaypoints();
 private:
     NavigationPassiveLocationHandler() = default;
     ~NavigationPassiveLocationHandler() = default;
@@ -58,12 +55,10 @@ private:
     int32_t DoUnsubscribePassiveLocation(sptr<Location::ILocatorCallback> &callback);
 
     std::mutex mutex_;
-    std::mutex waypointsMutex_;
     std::atomic<bool> isSubscribed_ { false };
     // StopLocatingV9 removed the callback from the SDK recovery table before the stop failed, keep
     // the callback so that the next subscribe or unsubscribe can reuse it to clean up and restart.
     std::atomic<bool> stopFailed_ { false };
-    std::vector<Waypoint> waypoints_;
     sptr<Location::ILocatorCallback> passiveCallback_ { nullptr };
 };
 } // End of namespace DataFabricAddress

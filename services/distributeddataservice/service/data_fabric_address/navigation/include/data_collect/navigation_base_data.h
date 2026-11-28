@@ -50,6 +50,23 @@ struct Waypoint {
     }
 };
 
+namespace WaypointPolicy {
+constexpr size_t MAX_REPORT_COUNT = 64;
+constexpr size_t START_WINDOW_COUNT = MAX_REPORT_COUNT / 2;
+constexpr size_t END_WINDOW_COUNT = MAX_REPORT_COUNT - START_WINDOW_COUNT;
+static_assert(START_WINDOW_COUNT + END_WINDOW_COUNT == MAX_REPORT_COUNT);
+constexpr size_t MAX_COLLECTED_COUNT = MAX_REPORT_COUNT + 2;
+
+inline void Append(std::vector<Waypoint> &waypoints, const Waypoint &waypoint)
+{
+    waypoints.push_back(waypoint);
+    if (waypoints.size() > MAX_COLLECTED_COUNT) {
+        // Keep the points near the trip start and end, drop the oldest end-side point.
+        waypoints.erase(waypoints.begin() + START_WINDOW_COUNT + 1);
+    }
+}
+} // namespace WaypointPolicy
+
 struct NavigationResult {
     int64_t startTimestamp = 0;
     int64_t endTimestamp = 0;

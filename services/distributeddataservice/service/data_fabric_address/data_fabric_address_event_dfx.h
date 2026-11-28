@@ -41,6 +41,7 @@ enum DataFabricAddressBizStage : int32_t {
     NAVIGATION_DATA_REPORT,
     NAVIGATION_DISTANCE_CALCULATE,
     LOCATOR_DEPENDENCY_LOST,
+    GEOFENCE_DEPENDENCY_LOST,
 };
 
 enum StageRes : int32_t {
@@ -69,6 +70,8 @@ enum DataFabricAddressErrorCode : uint16_t {
     REPORT_NAVIGATION_DATA_FAILED,
     UPDATE_WITHOUT_SUBSCRIPTION,
     LOCATOR_SA_REMOVED,
+    GEOFENCE_SA_REMOVED,
+    GEOFENCE_SA_LOAD_FAILED,
 };
 
 inline constexpr char DOMAIN_NAME[] = "DISTDATAMGR";

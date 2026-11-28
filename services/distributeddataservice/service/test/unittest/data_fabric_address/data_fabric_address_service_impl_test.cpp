@@ -1404,6 +1404,131 @@ HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_LocatorRemoved_Report
 }
 
 /**
+ * @tc.name: OnSystemAbility_GeofenceAdded_NotEffectFactoryInit
+ * @tc.desc: Test the geofence add notification does not change the factory init status, it only marks
+ *           the geofence service online in the navigation monitor.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceAdded_NotEffectFactoryInit, TestSize.Level0)
+{
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityAdded(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_FALSE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_NotEffectFactoryInit
+ * @tc.desc: Test the geofence remove notification does not change the factory init status, it reports
+ *           the active subscription for DFX and schedules the service load. The load is a no-op in the
+ *           unit tests because no executor is bound to the static acts.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_NotEffectFactoryInit, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnBind_WithoutExecutor_ReturnsOkAndStaysNoop
+ * @tc.desc: Test OnBind accepts an empty BindInfo, the static acts keep the null executor so the
+ *           geofence load scheduled by the removed notification stays a no-op in the unit tests.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnBind_WithoutExecutor_ReturnsOkAndStaysNoop, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    ASSERT_EQ(service.OnBind({}), RUN_OK);
+    EXPECT_EQ(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_NoSubscription_SkipsLoad
+ * @tc.desc: Test the geofence removal with no active subscription returns Ok and does not schedule
+ *           the service load nor report the dependency lost.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_NoSubscription_SkipsLoad, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(false);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    int32_t result = factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnBind_WithExecutorPool_CachesItInStaticBinderInfo
+ * @tc.desc: Test OnBind caches the executor pool handed over by the app layer into the static member,
+ *           so the geofence load scheduled by the static acts can be delivered asynchronously.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnBind_WithExecutorPool_CachesItInStaticBinderInfo, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    auto executors = std::make_shared<ExecutorPool>(1, 0);
+    ASSERT_NE(executors, nullptr);
+
+    ASSERT_EQ(service.OnBind({ .executors = executors }), RUN_OK);
+    EXPECT_NE(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+
+    service.OnBind({ .executors = nullptr });
+    EXPECT_EQ(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_WithExecutor_SchedulesLoad
+ * @tc.desc: Test the geofence removal with an active subscription and a bound executor schedules the
+ *           service load instead of skipping it. The load task runs asynchronously on the executor
+ *           pool, the test only verifies the scheduling decision, not the load result.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_WithExecutor_SchedulesLoad, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    auto executors = std::make_shared<ExecutorPool>(1, 0);
+    ASSERT_NE(executors, nullptr);
+    ASSERT_EQ(service.OnBind({ .executors = executors }), RUN_OK);
+
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    int32_t result = factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+    service.OnBind({ .executors = nullptr });
+}
+
+/**
  * @tc.name: Unsubscribe_WhileFactoryNotInitedWithCachedSubscription_RemovesCache
  * @tc.desc: Test Unsubscribe tears the cached subscription down even when the locator is not available.
  * @tc.type: FUNC

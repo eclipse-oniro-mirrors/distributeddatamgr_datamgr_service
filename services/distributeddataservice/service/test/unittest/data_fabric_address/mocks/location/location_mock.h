@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "i_locator_callback.h"
+
 namespace OHOS {
 namespace DataFabricAddressTest {
 
@@ -28,6 +30,7 @@ void SetStartLocatingResult(int32_t result);
 void SetStopLocatingResult(int32_t result);
 int32_t GetStartLocatingCount();
 int32_t GetStopLocatingCount();
+sptr<Location::ILocatorCallback> GetLastStartLocatingCallback();
 int32_t GetLastRequestScenario();
 int32_t GetLastRequestTimeInterval();
 int32_t GetLastRequestDistanceInterval();

@@ -730,3 +730,72 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnLocatorRemoved_ThenUnsubscrib
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
 }
+
+/**
+ * @tc.name: OnGeofenceRemoved_Subscribed_ReportsActiveSubscription
+ * @tc.desc: Test the geofence removal only reports the active subscription. The geofence service is
+ *           loaded back by the data fabric static acts, the manager state is left untouched so that
+ *           the restore can rebuild the live view subscription.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, OnGeofenceRemoved_Subscribed_ReportsActiveSubscription,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
+    ASSERT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+
+    bool hadSubscription = manager.OnGeofenceRemoved();
+
+    EXPECT_TRUE(hadSubscription);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+}
+
+/**
+ * @tc.name: OnGeofenceRemoved_NotSubscribed_ReturnsFalse
+ * @tc.desc: Test the geofence removal reports no active subscription when the manager is not subscribed.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, OnGeofenceRemoved_NotSubscribed_ReturnsFalse, TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+
+    bool hadSubscription = manager.OnGeofenceRemoved();
+
+    EXPECT_FALSE(hadSubscription);
+    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
+}
+
+/**
+ * @tc.name: GeofenceServiceOffline_SubscribedManager_ResubscribesDependencies
+ * @tc.desc: Test a subscribe action on a subscribed manager whose geofence service was killed rebuilds
+ *           the live view and passive location subscriptions instead of faking a success.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, GeofenceServiceOffline_SubscribedManager_ResubscribesDependencies,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
+    ASSERT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
+
+    DataFabricAddressTest::SetGeofenceServiceAlive(false);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 2);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 2);
+}

@@ -111,17 +111,35 @@ bool NavigationManager::OnLocatorRemoved()
     return hadSubscription;
 }
 
+bool NavigationManager::OnGeofenceRemoved()
+{
+    ZLOGI("OnGeofenceRemoved enter.");
+    std::unique_lock<std::mutex> lock(mutex_);
+    WaitForStableState(lock);
+    // Geofence is loaded back by the data fabric service, only report the active subscription. The
+    // state is left untouched so the restore rebuilds the live view subscription.
+    const bool hadSubscription = state_ == State::SUBSCRIBED;
+    ZLOGI("OnGeofenceRemoved exit, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
+    return hadSubscription;
+}
+
 int32_t NavigationManager::DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
     const NativePreferences::LocationPoint &companyPoint,
     const sptr<NativePreferences::IDataFabricAddressCallback> &callback)
 {
     ZLOGI("DoSubscribeAction enter.");
+    bool geofenceServiceAlive = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         WaitForStableState(lock);
-        if (state_ == State::SUBSCRIBED) {
+        // A subscribed manager whose geofence died must not fake a success, rebuild the live view below.
+        geofenceServiceAlive = NavigationLiveViewMonitor::GetInstance().IsGeofenceServiceAlive();
+        if (state_ == State::SUBSCRIBED && geofenceServiceAlive) {
             ZLOGI("Navigation manager has been subscribed.");
             return NativePreferences::RUN_OK;
+        }
+        if (state_ == State::SUBSCRIBED) {
+            ZLOGI("The geofence service is offline, resubscribe the live view.");
         }
         // The callback is reserved for the reporting capability and is currently only checked to be non-null.
         if (callback == nullptr) {

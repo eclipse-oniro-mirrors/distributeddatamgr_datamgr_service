@@ -38,6 +38,7 @@ int32_t g_passiveSubscribeCount = 0;
 int32_t g_passiveUnsubscribeCount = 0;
 std::function<void()> g_dataCollectHook;
 int32_t g_dataCollectHookCount = 0;
+bool g_geofenceServiceAlive = true;
 
 void InvokeDataCollectHook()
 {
@@ -88,6 +89,16 @@ int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView()
     return g_liveViewUnsubscribeResult;
 }
 
+void NavigationLiveViewMonitor::SetGeofenceServiceAlive(bool alive)
+{
+    g_geofenceServiceAlive = alive;
+}
+
+bool NavigationLiveViewMonitor::IsGeofenceServiceAlive()
+{
+    return g_geofenceServiceAlive;
+}
+
 NavigationPassiveLocationHandler &NavigationPassiveLocationHandler::GetInstance()
 {
     static NavigationPassiveLocationHandler instance;
@@ -126,6 +137,7 @@ void ResetNavigationDataCollectMock()
     g_passiveUnsubscribeCount = 0;
     g_dataCollectHook = nullptr;
     g_dataCollectHookCount = 0;
+    g_geofenceServiceAlive = true;
 }
 
 void SetNavigationDataCollectHook(std::function<void()> hook)
@@ -184,6 +196,11 @@ bool GetLastReferenceLocation(NativePreferences::LocationPoint &homePoint,
     homePoint = g_homePoint;
     companyPoint = g_companyPoint;
     return g_hasReferenceLocation;
+}
+
+void SetGeofenceServiceAlive(bool alive)
+{
+    g_geofenceServiceAlive = alive;
 }
 } // End of namespace DataFabricAddressTest
 } // End of namespace OHOS

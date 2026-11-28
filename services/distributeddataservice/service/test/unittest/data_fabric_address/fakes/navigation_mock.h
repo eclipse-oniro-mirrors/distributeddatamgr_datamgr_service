@@ -66,6 +66,8 @@ bool GetLastReferenceLocation(NativePreferences::LocationPoint &homePoint,
 // observe the state and the lock of the manager while the dependency is being called.
 void SetNavigationDataCollectHook(std::function<void()> hook);
 int32_t GetNavigationDataCollectHookCallCount();
+// Drives the geofence service alive flag used by the subscribed early return of the navigation manager.
+void SetGeofenceServiceAlive(bool alive);
 } // namespace DataFabricAddressTest
 } // namespace OHOS
 #endif // DATA_FABRIC_ADDRESS_NAVIGATION_MOCK_H
