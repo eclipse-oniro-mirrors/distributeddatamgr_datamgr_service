@@ -198,6 +198,7 @@ protected:
     {
         auto &handler = NavigationPassiveLocationHandler::GetInstance();
         handler.isSubscribed_.store(false);
+        handler.stopFailed_.store(false);
         handler.passiveCallback_ = nullptr;
         handler.ClearWaypoints();
     }
@@ -1573,25 +1574,81 @@ HWTEST_F(NavigationPassiveLocationHandlerTest,
     ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
     DataFabricAddressTest::SetLocatorNull(true);
     EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
-    EXPECT_TRUE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.isSubscribed_.load());
+    EXPECT_TRUE(handler.stopFailed_.load());
+    EXPECT_TRUE(handler.passiveCallback_ != nullptr);
 }
 
 /**
- * @tc.name: NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailed_KeepState
- * @tc.desc: Test UnsubscribePassiveLocation keeps the state when stopping the locating fails.
+ * @tc.name: NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailed_KeepsCallbackForRetry
+ * @tc.desc: Test UnsubscribePassiveLocation clears the subscribed state and keeps the callback when
+ *           stopping the locating fails, so the next subscribe or unsubscribe can reuse it.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(NavigationPassiveLocationHandlerTest,
-    NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailed_KeepState, TestSize.Level0)
+    NavigationPassiveLocationHandler_UnsubscribePassiveLocation_StopFailed_KeepsCallbackForRetry, TestSize.Level0)
 {
     auto &handler = NavigationPassiveLocationHandler::GetInstance();
     ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
     DataFabricAddressTest::SetStopLocatingResult(1);
     EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
-    EXPECT_TRUE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.isSubscribed_.load());
+    EXPECT_TRUE(handler.stopFailed_.load());
     EXPECT_TRUE(handler.passiveCallback_ != nullptr);
     EXPECT_EQ(DataFabricAddressTest::GetStopLocatingCount(), 1);
+}
+
+/**
+ * @tc.name: NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailed_ReusesCallback
+ * @tc.desc: Test a subscribe after a failed stop reuses the callback and starts locating again.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationPassiveLocationHandlerTest,
+    NavigationPassiveLocationHandler_SubscribePassiveLocation_AfterStopFailed_ReusesCallback, TestSize.Level0)
+{
+    auto &handler = NavigationPassiveLocationHandler::GetInstance();
+    ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    sptr<Location::ILocatorCallback> oldCallback = handler.passiveCallback_;
+    DataFabricAddressTest::SetStopLocatingResult(1);
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
+    ASSERT_FALSE(handler.isSubscribed_.load());
+    ASSERT_TRUE(handler.stopFailed_.load());
+    ASSERT_TRUE(handler.passiveCallback_ != nullptr);
+
+    DataFabricAddressTest::SetStopLocatingResult(0);
+    DataFabricAddressTest::SetStartLocatingResult(0);
+    EXPECT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    EXPECT_TRUE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.stopFailed_.load());
+    EXPECT_EQ(handler.passiveCallback_.GetRefPtr(), oldCallback.GetRefPtr());
+    EXPECT_EQ(DataFabricAddressTest::GetStartLocatingCount(), 2);
+    EXPECT_EQ(DataFabricAddressTest::GetStopLocatingCount(), 2);
+}
+
+/**
+ * @tc.name: NavigationPassiveLocationHandler_UnsubscribePassiveLocation_RetryAfterStopFailed_ClearsState
+ * @tc.desc: Test a retried unsubscribe after a failed stop cleans the kept callback and clears the state.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationPassiveLocationHandlerTest,
+    NavigationPassiveLocationHandler_UnsubscribePassiveLocation_RetryAfterStopFailed_ClearsState, TestSize.Level0)
+{
+    auto &handler = NavigationPassiveLocationHandler::GetInstance();
+    ASSERT_EQ(handler.SubscribePassiveLocation(), RUN_OK);
+    DataFabricAddressTest::SetStopLocatingResult(1);
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), INTERNAL_EXCEPTION);
+    ASSERT_FALSE(handler.isSubscribed_.load());
+    ASSERT_TRUE(handler.stopFailed_.load());
+
+    DataFabricAddressTest::SetStopLocatingResult(0);
+    EXPECT_EQ(handler.UnsubscribePassiveLocation(), RUN_OK);
+    EXPECT_FALSE(handler.isSubscribed_.load());
+    EXPECT_FALSE(handler.stopFailed_.load());
+    EXPECT_TRUE(handler.passiveCallback_ == nullptr);
+    EXPECT_EQ(DataFabricAddressTest::GetStopLocatingCount(), 2);
 }
 
 /**
