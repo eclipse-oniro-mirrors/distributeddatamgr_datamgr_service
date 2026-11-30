@@ -24,6 +24,7 @@
 
 #include "cloud/cloud_db.h"
 #include "cloud_db_mock.h"
+#include "cloud/schema_meta.h"
 #include "cursor_mock.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -437,7 +438,8 @@ HWTEST_F(RdbCloudTest, Query003, TestSize.Level1)
 * @tc.desc: RdbCloud Query test code is CLOUD_ERROR.
 * @tc.type: FUNC
 */
-HWTEST_F(RdbCloudTest, Query004, TestSize.Level1) {
+HWTEST_F(RdbCloudTest, Query004, TestSize.Level1)
+{
     std::shared_ptr<MockCursor> mockCursor = std::make_shared<MockCursor>();
     std::string tableName = "testTable";
     EXPECT_CALL(*mockCloudDB, Query(tableName, _)).WillOnce(Return(std::make_pair(E_ERROR, mockCursor)));
@@ -588,6 +590,37 @@ HWTEST_F(RdbCloudTest, HasCloudUpdate_NoUpdate, TestSize.Level1)
 
     auto result = rdbCloud.HasCloudUpdate(tableName, localWaterMark);
     EXPECT_EQ(result, false);
+}
+
+/**
+* @tc.name: GetErrorDetail001
+* @tc.desc: RdbCloud GetErrorDetail test with null cloudDB
+* @tc.type: FUNC
+*/
+HWTEST_F(RdbCloudTest, GetErrorDetail001, TestSize.Level1)
+{
+    BindAssets bindAssets;
+    std::shared_ptr<CloudDB> nullCloudDB = nullptr;
+    RdbCloud rdbCloud(nullCloudDB, bindAssets);
+    auto detail = rdbCloud.GetErrorDetail();
+    EXPECT_EQ(detail.detailCode, 0u);
+    EXPECT_TRUE(detail.errorMessage.empty());
+}
+
+/**
+* @tc.name: GetErrorDetail002
+* @tc.desc: RdbCloud GetErrorDetail test with valid cloudDB
+* @tc.type: FUNC
+*/
+HWTEST_F(RdbCloudTest, GetErrorDetail002, TestSize.Level1)
+{
+    auto mockDB = std::make_shared<MockCloudDB>();
+    EXPECT_CALL(*mockDB, GetErrorDetail()).WillOnce(Return(std::make_pair(E_ERROR, "cloud error")));
+    BindAssets bindAssets;
+    RdbCloud rdbCloud(mockDB, bindAssets);
+    auto detail = rdbCloud.GetErrorDetail();
+    EXPECT_EQ(detail.detailCode, static_cast<uint32_t>(E_ERROR));
+    EXPECT_EQ(detail.errorMessage, "cloud error");
 }
 } // namespace DistributedRDBTest
 } // namespace OHOS::Test

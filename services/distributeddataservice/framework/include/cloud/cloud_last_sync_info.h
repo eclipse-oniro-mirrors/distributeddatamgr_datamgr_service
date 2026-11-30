@@ -29,6 +29,7 @@ public:
     int32_t code = -1;
     int32_t syncStatus = 0;
     int32_t instanceId = 0;
+    std::string message = "";
     API_LOCAL bool Marshal(json &node) const override;
     API_LOCAL bool Unmarshal(const json &node) override;
     static std::string GetKey(const int32_t user, const std::string &bundleName,

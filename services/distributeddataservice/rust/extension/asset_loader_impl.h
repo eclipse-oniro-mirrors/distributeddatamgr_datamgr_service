@@ -35,6 +35,7 @@ public:
         DBVBucket &assets) override;
     int32_t RemoveLocalAssets(const std::string &tableName, const std::string &gid,
         const DBValue &prefix, DBVBucket &assets) override;
+    std::pair<int32_t, std::string> GetErrorDetail() const override;
 
 private:
     OhCloudExtCloudAssetLoader *loader_ = nullptr;

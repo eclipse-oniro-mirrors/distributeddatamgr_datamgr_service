@@ -114,4 +114,9 @@ bool CloudDB::HasCloudUpdate(const std::string &tableName, const std::string &lo
 {
     return true;
 }
+
+std::pair<int32_t, std::string> CloudDB::GetErrorDetail() const
+{
+    return { E_OK, "" };
+}
 } // namespace OHOS::DistributedData

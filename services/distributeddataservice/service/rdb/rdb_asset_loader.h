@@ -30,6 +30,7 @@ public:
     using Type = DistributedDB::Type;
     using Asset = DistributedDB::Asset;
     using DBStatus = DistributedDB::DBStatus;
+    using ErrorDetail = DistributedDB::ErrorDetail;
     using AssetsRecord = DistributedData::AssetRecord;
     using AssetStatus = DistributedData::Asset::Status;
     using GeneralError = DistributedData::GeneralError;
@@ -47,6 +48,8 @@ public:
     DBStatus RemoveLocalAssets(const std::vector<Asset> &assets) override;
 
     DBStatus CancelDownload() override;
+
+    ErrorDetail GetErrorDetail() const override;
 
 private:
     static std::vector<AssetRecord> Convert(std::vector<AssetsRecord> &&assetsRecords);

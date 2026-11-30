@@ -26,6 +26,7 @@ bool CloudLastSyncInfo::Marshal(Serializable::json &node) const
     SetValue(node[GET_NAME(code)], code);
     SetValue(node[GET_NAME(syncStatus)], syncStatus);
     SetValue(node[GET_NAME(instanceId)], instanceId);
+    SetValue(node[GET_NAME(message)], message);
     return true;
 }
 
@@ -38,6 +39,7 @@ bool CloudLastSyncInfo::Unmarshal(const Serializable::json &node)
     GetValue(node, GET_NAME(code), code);
     GetValue(node, GET_NAME(syncStatus), syncStatus);
     GetValue(node, GET_NAME(instanceId), instanceId);
+    GetValue(node, GET_NAME(message), message);
     return true;
 }
 

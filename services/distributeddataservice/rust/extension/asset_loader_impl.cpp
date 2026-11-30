@@ -101,4 +101,9 @@ int32_t AssetLoaderImpl::RemoveLocalAsset(const DBAsset &dbAsset)
     }
     return DBErr::E_OK;
 }
+
+std::pair<int32_t, std::string> AssetLoaderImpl::GetErrorDetail() const
+{
+    return { DBErr::E_OK, "" };
+}
 } // namespace OHOS::CloudData

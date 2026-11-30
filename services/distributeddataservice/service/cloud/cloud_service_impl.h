@@ -263,7 +263,7 @@ private:
         const HapInfo &hapInfo, const SchemaMeta &newSchemaMeta, const SchemaMeta &schemaMeta);
 
     std::shared_ptr<ExecutorPool> executor_;
-    SyncManager syncManager_;
+    std::shared_ptr<SyncManager> syncManager_ = std::make_shared<SyncManager>();
     std::mutex mutex_;
     std::mutex rwMetaMutex_;
     TaskId subTask_ = ExecutorPool::INVALID_TASK_ID;

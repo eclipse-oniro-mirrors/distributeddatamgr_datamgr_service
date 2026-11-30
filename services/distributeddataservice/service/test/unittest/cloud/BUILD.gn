@@ -43,6 +43,7 @@ ohos_unittest("CloudDataTest") {
     "${data_service_path}/service/test/mock/checker_mock.cpp",
     "${data_service_path}/service/test/mock/general_store_mock.cpp",
     "cloud_data_test.cpp",
+    "rdb_error_code_test.cpp",
     "cloud_access_token_test.cpp",
   ]
 
@@ -273,6 +274,8 @@ ohos_unittest("SyncManagerTest") {
     "${data_service_path}/service/cloud/sync_strategies/network_sync_strategy.cpp",
     "${data_service_path}/service/test/mock/checker_mock.cpp",
     "${data_service_path}/service/test/mock/meta_data_manager_mock.cpp",
+    "${data_service_path}/framework/network/network_delegate.cpp",
+    "${data_service_path}/framework/thermal_state/thermal_state_monitor.cpp",
     "sync_manager_test.cpp",
   ]
 

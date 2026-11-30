@@ -30,6 +30,8 @@ public:
         const std::string &tableName, const std::string &gid, const Value &prefix, VBucket &assets);
     virtual int32_t CancelDownload();
     virtual void SetStoreMetaKey([[gnu::unused]] const std::string &key);
+
+    virtual std::pair<int32_t, std::string> GetErrorDetail() const;
 };
 } // namespace OHOS::DistributedData
 #endif // OHOS_DISTRIBUTED_DATA_SERVICES_FRAMEWORK_CLOUD_ASSET_LOADER_H

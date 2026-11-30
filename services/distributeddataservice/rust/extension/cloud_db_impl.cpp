@@ -256,4 +256,9 @@ bool CloudDbImpl::HasCloudUpdate(const std::string &tableName, const std::string
 {
     return true;
 }
+
+std::pair<int32_t, std::string> CloudDbImpl::GetErrorDetail() const
+{
+    return { DBErr::E_OK, "" };
+}
 } // namespace OHOS::CloudData

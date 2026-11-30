@@ -41,4 +41,9 @@ int32_t AssetLoader::CancelDownload()
 void AssetLoader::SetStoreMetaKey([[gnu::unused]] const std::string &key)
 {
 }
+
+std::pair<int32_t, std::string> AssetLoader::GetErrorDetail() const
+{
+    return { E_OK, "" };
+}
 } // namespace OHOS::DistributedData

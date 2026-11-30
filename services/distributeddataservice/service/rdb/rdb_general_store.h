@@ -121,6 +121,7 @@ private:
     RdbGeneralStore& operator=(const RdbGeneralStore& rdbGeneralStore) = delete;
     using RdbDelegate = DistributedDB::RelationalStoreDelegate;
     using RdbManager = DistributedDB::RelationalStoreManager;
+    using PrepareResult = std::pair<std::shared_ptr<RdbCloud>, std::shared_ptr<RdbAssetLoader>>;
     using SyncProcess = DistributedDB::SyncProcess;
     using DBBriefCB = DistributedDB::SyncStatusCallback;
     using DBOption = DistributedDB::RelationalStoreDelegate::Option;
@@ -129,6 +130,16 @@ private:
     using Time = std::chrono::steady_clock::time_point;
     using SyncId = uint64_t;
     static GenErr ConvertStatus(DistributedDB::DBStatus status);
+    static std::string BuildErrorMessage(int32_t detailCode, const std::string &errorMessage);
+    struct SyncDetailContext {
+        DistributedData::StoreInfo storeInfo;
+        uint32_t flag;
+        uint32_t syncMode;
+        SyncId syncId;
+        std::shared_ptr<RdbCloud> rdbCloud;
+    };
+    static void FillSyncDetail(DistributedData::GenProgressDetail &detail, const SyncProcess &process,
+        const SyncDetailContext &ctx);
     // GetIntersection and return results in the order of collecter1
     static std::vector<std::string> GetIntersection(std::vector<std::string> &&syncTables,
         const std::set<std::string> &localTables);
@@ -201,6 +212,9 @@ private:
         const DistributedData::SyncParam &syncParam, bool isPriority, DetailAsync async);
     void Report(const std::string &faultType, int32_t errCode, const std::string &appendix);
     void HandleSyncError(const Devices &devices, DistributedDB::DBStatus dbStatus, const DetailAsync &async);
+    PrepareResult PrepareBindResources(BindInfo &bindInfo);
+    int32_t RegisterCloudDelegate(const Database &database, const CloudConfig &config,
+        std::shared_ptr<RdbCloud> rdbCloud, std::shared_ptr<RdbAssetLoader> loader);
     std::pair<int32_t, std::shared_ptr<NativeRdb::RdbStore>> InitRdbStore();
     int32_t SetDeviceDistributedSchema(int32_t tableType);
     int32_t SetCloudReference(const std::vector<Reference> &references);

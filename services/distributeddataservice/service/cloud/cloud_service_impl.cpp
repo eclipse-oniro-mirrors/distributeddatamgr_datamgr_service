@@ -212,7 +212,7 @@ int32_t CloudServiceImpl::DisableCloud(const std::string &id)
         }
     }
     Execute(GenTask(0, cloudInfo.user, CloudSyncScene::DISABLE_CLOUD, { WORK_STOP_CLOUD_SYNC, WORK_SUB }));
-    syncManager_.ClearLastSyncInfo(cloudInfo.user, cloudInfo.id);
+    syncManager_->ClearLastSyncInfo(cloudInfo.user, cloudInfo.id);
     ZLOGI("DisableCloud success, id:%{public}s", Anonymous::Change(id).c_str());
     return SUCCESS;
 }
@@ -256,7 +256,7 @@ int32_t CloudServiceImpl::ChangeAppSwitch(const std::string &id, const std::stri
     SyncConfig::UpdateConfig(user, bundleName, config.dbInfo);
     Execute(GenTask(0, cloudInfo.user, scene, { WORK_CLOUD_INFO_UPDATE, WORK_SCHEMA_UPDATE, WORK_SUB }));
     if (appSwitch == SWITCH_OFF) {
-        syncManager_.ClearLastSyncInfo(cloudInfo.user, cloudInfo.id, bundleName);
+        syncManager_->ClearLastSyncInfo(cloudInfo.user, cloudInfo.id, bundleName);
     }
     if (cloudInfo.enableCloud && appSwitch == SWITCH_ON) {
         TriggerAppDatabaseSync(user, bundleName, cloudInfo, scene);
@@ -288,7 +288,7 @@ bool CloudServiceImpl::RefreshCloudInfoIfMissing(int32_t user, const std::string
 int32_t CloudServiceImpl::DoClean(const CloudInfo &cloudInfo, const std::map<std::string, int32_t> &actions,
     const std::map<std::string, ClearConfig> &configs)
 {
-    syncManager_.StopCloudSync(cloudInfo.user);
+    syncManager_->StopCloudSync(cloudInfo.user);
     std::set<std::string> allBundles;
     for (const auto &[bundle, _] : actions) {
         allBundles.insert(bundle);
@@ -575,7 +575,7 @@ bool CloudServiceImpl::DoKvCloudSync(int32_t userId, const std::string &bundleNa
         for (const auto &store : stores) {
             int32_t mode = (store.bundleName != bundleName && triggerMode == MODE_PUSH) ? MODE_CONSISTENCY
                                                                                         : triggerMode;
-            syncManager_.DoCloudSync(SyncManager::SyncInfo(user, store.bundleName, store.storeId, {}, mode));
+            syncManager_->DoCloudSync(SyncManager::SyncInfo(user, store.bundleName, store.storeId, {}, mode));
         }
     }
     return found;
@@ -649,9 +649,9 @@ void CloudServiceImpl::ProcessDatabaseSync(DatabaseSyncContext &context)
         if (context.prepareTraceId.empty()) {
             SyncManager::SyncInfo info(context.user, context.bundleName, context.dbName,
                 context.tables, context.triggerMode);
-            syncManager_.DoCloudSync(info);
+            syncManager_->DoCloudSync(info);
         } else {
-            syncManager_.DoCloudSync(SyncManager::SyncInfo(
+            syncManager_->DoCloudSync(SyncManager::SyncInfo(
                 { context.user, context.bundleName, context.dbName, context.tables,
                 context.triggerMode, context.prepareTraceId }));
         }
@@ -696,7 +696,7 @@ int32_t CloudServiceImpl::ProcessUserNotifyDataChange(int32_t user, const ExtraD
     auto [status, cloudInfo] = GetCloudInfoFromMeta(user);
     if (CheckNotifyConditions(exData.info.accountId, bundleName, cloudInfo) != E_OK) {
         ZLOGD("invalid user:%{public}d, traceId:%{public}s", user, prepareTraceId.c_str());
-        syncManager_.Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
+        syncManager_->Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
         return INVALID_ARGUMENT;
     }
     
@@ -704,14 +704,14 @@ int32_t CloudServiceImpl::ProcessUserNotifyDataChange(int32_t user, const ExtraD
     SchemaMeta schemaMeta;
     if (!MetaDataManager::GetInstance().LoadMeta(schemaKey, schemaMeta, true)) {
         ZLOGE("no exist meta, user:%{public}d, traceId:%{public}s", user, prepareTraceId.c_str());
-        syncManager_.Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
+        syncManager_->Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
         return INVALID_ARGUMENT;
     }
     
     auto dbInfos = GetDbInfoFromExtraData(exData, schemaMeta);
     if (dbInfos.empty()) {
         ZLOGE("GetDbInfoFromExtraData failed, empty database info. traceId:%{public}s.", prepareTraceId.c_str());
-        syncManager_.Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
+        syncManager_->Report({ user, bundleName, prepareTraceId, SyncStage::END, INVALID_ARGUMENT });
         return INVALID_ARGUMENT;
     }
     
@@ -749,7 +749,7 @@ int32_t CloudServiceImpl::NotifyDataChange(const std::string &id, const std::str
     if (CheckNotifyConditions(id, bundleName, cloudInfo) != E_OK) {
         return INVALID_ARGUMENT;
     }
-    syncManager_.DoCloudSync(SyncManager::SyncInfo(cloudInfo.user, bundleName));
+    syncManager_->DoCloudSync(SyncManager::SyncInfo(cloudInfo.user, bundleName));
     return SUCCESS;
 }
 
@@ -962,7 +962,7 @@ std::pair<int32_t, QueryLastResults> CloudServiceImpl::QueryLastSyncInfo(const s
     queryKeys = std::move(outKeys);
     databases = std::move(outDbs);
 
-    auto [ret, lastSyncInfos] = syncManager_.QueryLastSyncInfo(queryKeys);
+    auto [ret, lastSyncInfos] = syncManager_->QueryLastSyncInfo(queryKeys);
     ZLOGI("code:%{public}d, id:%{public}s, bundleName:%{public}s, storeId:%{public}s, size:%{public}d", ret,
         Anonymous::Change(id).c_str(), bundleName.c_str(), Anonymous::Change(storeId).c_str(),
         static_cast<int32_t>(lastSyncInfos.size()));
@@ -1028,7 +1028,7 @@ std::pair<int32_t, BatchQueryLastResults> CloudServiceImpl::QueryLastSyncInfoBat
             batchResults[bundleInfo.bundleName] = {};
             continue;
         }
-        auto [ret, storeResults] = syncManager_.QueryLastSyncInfo(user, id, bundleInfo);
+        auto [ret, storeResults] = syncManager_->QueryLastSyncInfo(user, id, bundleInfo);
         if (ret != SUCCESS || storeResults.empty()) {
             ZLOGE("QueryLastSyncInfo failed for bundleName: %{public}s, ret: %{public}d",
                 bundleInfo.bundleName.c_str(), ret);
@@ -1117,7 +1117,7 @@ int32_t CloudServiceImpl::OnBind(const BindInfo &info)
     }
 
     executor_ = std::move(info.executors);
-    syncManager_.Bind(executor_);
+    syncManager_->Bind(executor_);
     auto instance = CloudServer::GetInstance();
     if (instance != nullptr) {
         instance->Bind(executor_);
@@ -1181,7 +1181,7 @@ int32_t CloudServiceImpl::OnReady(const std::string &device)
         Execute(GenTask(0, user, CloudSyncScene::NETWORK_RECOVERY,
             { WORK_CLOUD_INFO_UPDATE, WORK_SCHEMA_UPDATE, WORK_SUB }));
     }
-    syncManager_.OnNetworkConnected(users);
+    syncManager_->OnNetworkConnected(users);
     return SUCCESS;
 }
 
@@ -1202,8 +1202,8 @@ int32_t CloudServiceImpl::Offline(const std::string &device)
         return SUCCESS;
     }
     auto it = users.begin();
-    syncManager_.StopCloudSync(*it);
-    syncManager_.OnNetworkDisconnected();
+    syncManager_->StopCloudSync(*it);
+    syncManager_->OnNetworkDisconnected();
     return SUCCESS;
 }
 
@@ -1760,7 +1760,7 @@ void CloudServiceImpl::DoSync(const Event &event)
     auto &cloudEvent = static_cast<const CloudEvent &>(event);
     auto &storeInfo = cloudEvent.GetStoreInfo();
     SyncManager::SyncInfo info(storeInfo.user, storeInfo.bundleName);
-    syncManager_.DoCloudSync(info);
+    syncManager_->DoCloudSync(info);
     return;
 }
 
@@ -1978,7 +1978,7 @@ bool CloudServiceImpl::DoCloudSync(int32_t user, CloudSyncScene scene)
     } else {
         for (const auto &appInfo : cloudInfo.apps) {
             SyncManager::SyncInfo info(user, appInfo.first);
-            syncManager_.DoCloudSync(info);
+            syncManager_->DoCloudSync(info);
         }
     }
     return true;
@@ -2050,8 +2050,8 @@ void CloudServiceImpl::StopCloudSyncForStore(const std::string &bundleName, cons
 
 bool CloudServiceImpl::StopCloudSync(int32_t user, CloudSyncScene scene)
 {
-    syncManager_.StopCloudSync(user);
-    syncManager_.CleanCompensateSync(user);
+    syncManager_->StopCloudSync(user);
+    syncManager_->CleanCompensateSync(user);
     return true;
 }
 
@@ -2563,7 +2563,7 @@ int32_t CloudServiceImpl::SaveNetworkStrategy(const std::vector<CommonType::Valu
 
 int32_t CloudServiceImpl::OnScreenUnlocked(int32_t user)
 {
-    syncManager_.OnScreenUnlocked(user);
+    syncManager_->OnScreenUnlocked(user);
     return E_OK;
 }
     
@@ -2618,8 +2618,13 @@ QueryLastResults CloudServiceImpl::AssembleLastResults(const std::vector<Databas
     for (const auto &database : databases) {
         auto iter = lastSyncInfos.find(database.name);
         if (iter != lastSyncInfos.end()) {
-            CloudSyncInfo syncInfo = { .startTime = iter->second.startTime, .finishTime = iter->second.finishTime,
-                                       .code = iter->second.code, .syncStatus = iter->second.syncStatus };
+            CloudSyncInfo syncInfo = {
+                .startTime = iter->second.startTime,
+                .finishTime = iter->second.finishTime,
+                .code = iter->second.code,
+                .syncStatus = iter->second.syncStatus,
+                .message = iter->second.message
+            };
             results.insert({ database.alias, std::move(syncInfo) });
         }
     }

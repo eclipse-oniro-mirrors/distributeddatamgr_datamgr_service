@@ -69,6 +69,8 @@ public:
     virtual void SetPrepareTraceId(const std::string &prepareTraceId);
 
     virtual bool HasCloudUpdate(const std::string &tableName, const std::string &localWaterMark);
+
+    virtual std::pair<int32_t, std::string> GetErrorDetail() const;
 };
 } // namespace OHOS::DistributedData
 #endif // OHOS_DISTRIBUTED_DATA_SERVICES_FRAMEWORK_CLOUD_CLOUD_DB_H

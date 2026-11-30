@@ -137,6 +137,15 @@ DBStatus RdbAssetLoader::CancelDownload()
     return RdbCloud::ConvertStatus(static_cast<DistributedData::GeneralError>(error));
 }
 
+ErrorDetail RdbAssetLoader::GetErrorDetail() const
+{
+    if (assetLoader_ == nullptr) {
+        return {};
+    }
+    auto [code, detail] = assetLoader_->GetErrorDetail();
+    return {code, detail};
+}
+
 void RdbAssetLoader::PostEvent(std::set<std::string> &skipAssets, std::vector<AssetsRecord> &assetsRecords,
     DistributedData::AssetEvent eventId, std::set<std::string> &deleteAssets)
 {
