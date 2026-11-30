@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "location_mock.h"
 #include "navigation_common_utils.h"
 
@@ -127,7 +129,8 @@ HWTEST_F(DataFabricAddressNavigationDistanceTest, DataFabricAddressNavigationDis
 
 /**
  * @tc.name: DataFabricAddressNavigationDistanceTest006
- * @tc.desc: Test IsDistanceLessThan returns false when the locator distance equals the threshold.
+ * @tc.desc: Test IsDistanceLessThan returns true when the locator distance equals the threshold. The trip
+ *           distance guard treats a trip which is not longer than the minimum as too short.
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -136,7 +139,7 @@ HWTEST_F(DataFabricAddressNavigationDistanceTest, DataFabricAddressNavigationDis
     LocationPoint startPoint { 31.2304, 121.4737 };
     LocationPoint endPoint { 31.2204, 121.4137 };
     DataFabricAddressTest::SetDistanceBetweenLocationsResult(0, 500.0);
-    EXPECT_FALSE(NavigationCommonUtil::IsDistanceLessThan(startPoint, endPoint, 500.0));
+    EXPECT_TRUE(NavigationCommonUtil::IsDistanceLessThan(startPoint, endPoint, 500.0));
 }
 
 /**
@@ -152,4 +155,79 @@ HWTEST_F(DataFabricAddressNavigationDistanceTest, DataFabricAddressNavigationDis
     DataFabricAddressTest::SetDistanceBetweenLocationsResult(LOCATOR_ERROR_CODE, TEST_DISTANCE);
     EXPECT_FALSE(NavigationCommonUtil::IsDistanceLessThan(startPoint, endPoint, 500.0));
     EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 1);
+}
+
+/**
+ * @tc.name: IsDistanceLessThan_AboveThreshold_ReturnsFalse
+ * @tc.desc: Test IsDistanceLessThan returns false when the locator distance is above the threshold.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationDistanceTest, IsDistanceLessThan_AboveThreshold_ReturnsFalse, TestSize.Level0)
+{
+    LocationPoint startPoint { 31.2304, 121.4737 };
+    LocationPoint endPoint { 31.2204, 121.4137 };
+    DataFabricAddressTest::SetDistanceBetweenLocationsResult(0, 500.1);
+    EXPECT_FALSE(NavigationCommonUtil::IsDistanceLessThan(startPoint, endPoint, 500.0));
+    EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 1);
+}
+
+/**
+ * @tc.name: IsValidLatLng_NaNLatitude_ReturnsFalse
+ * @tc.desc: Test GetDistance rejects a NaN latitude before querying the locator.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationDistanceTest, IsValidLatLng_NaNLatitude_ReturnsFalse, TestSize.Level0)
+{
+    LocationPoint invalidPoint { std::numeric_limits<double>::quiet_NaN(), 121.0 };
+    LocationPoint validPoint { 31.0, 121.0 };
+    double distance = 0.0;
+    EXPECT_FALSE(NavigationCommonUtil::GetDistance(invalidPoint, validPoint, distance));
+    EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 0);
+}
+
+/**
+ * @tc.name: IsValidLatLng_NaNLongitude_ReturnsFalse
+ * @tc.desc: Test GetDistance rejects a NaN longitude before querying the locator.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationDistanceTest, IsValidLatLng_NaNLongitude_ReturnsFalse, TestSize.Level0)
+{
+    LocationPoint validPoint { 31.0, 121.0 };
+    LocationPoint invalidPoint { 31.0, std::numeric_limits<double>::quiet_NaN() };
+    double distance = 0.0;
+    EXPECT_FALSE(NavigationCommonUtil::GetDistance(validPoint, invalidPoint, distance));
+    EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 0);
+}
+
+/**
+ * @tc.name: IsValidLatLng_BelowMinLatitude_ReturnsFalse
+ * @tc.desc: Test GetDistance rejects a latitude below the lower limit before querying the locator.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationDistanceTest, IsValidLatLng_BelowMinLatitude_ReturnsFalse, TestSize.Level0)
+{
+    LocationPoint invalidPoint { -91.0, 121.0 };
+    LocationPoint validPoint { 31.0, 121.0 };
+    double distance = 0.0;
+    EXPECT_FALSE(NavigationCommonUtil::GetDistance(invalidPoint, validPoint, distance));
+    EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 0);
+}
+
+/**
+ * @tc.name: IsValidLatLng_BelowMinLongitude_ReturnsFalse
+ * @tc.desc: Test GetDistance rejects a longitude below the lower limit before querying the locator.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationDistanceTest, IsValidLatLng_BelowMinLongitude_ReturnsFalse, TestSize.Level0)
+{
+    LocationPoint validPoint { 31.0, 121.0 };
+    LocationPoint invalidPoint { 31.0, -181.0 };
+    double distance = 0.0;
+    EXPECT_FALSE(NavigationCommonUtil::GetDistance(validPoint, invalidPoint, distance));
+    EXPECT_EQ(DataFabricAddressTest::GetDistanceBetweenLocationsCount(), 0);
 }

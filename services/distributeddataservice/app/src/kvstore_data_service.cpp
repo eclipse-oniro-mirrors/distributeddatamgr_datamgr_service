@@ -382,6 +382,7 @@ void KvStoreDataService::OnStart()
     AddSystemAbilityListener(MEMORY_MANAGER_SA_ID);
     AddSystemAbilityListener(COMM_NET_CONN_MANAGER_SYS_ABILITY_ID);
     AddSystemAbilityListener(LOCATION_LOCATOR_SA_ID);
+    AddSystemAbilityListener(MSDP_GEOFENCE_SERVICE_ID);
     AddSystemAbilityListener(SUBSYS_ACCOUNT_SYS_ABILITY_ID_BEGIN);
     AddSystemAbilityListener(CONCURRENT_TASK_SERVICE_ID);
     RegisterStoreInfo();

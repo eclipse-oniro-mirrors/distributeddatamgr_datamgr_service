@@ -23,12 +23,6 @@ namespace OHOS::ITypesUtil {
 using DataFabricAddressParams = NativePreferences::DataFabricAddressParams;
 
 template<>
-inline bool Marshalling(const DataFabricAddressParams &value, MessageParcel &parcel)
-{
-    return value.Marshal(parcel);
-}
-
-template<>
 inline bool Unmarshalling(DataFabricAddressParams &value, MessageParcel &parcel)
 {
     return value.Unmarshal(parcel);

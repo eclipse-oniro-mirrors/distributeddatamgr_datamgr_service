@@ -36,6 +36,11 @@ public:
         const NativePreferences::LocationPoint &homePoint, const NativePreferences::LocationPoint &companyPoint,
         const sptr<NativePreferences::IDataFabricAddressCallback> &callback);
     int32_t UnsubscribeNavigationManager();
+    // The location client recovers itself, this only reports the active subscription for DFX.
+    bool OnLocatorRemoved();
+    // Geofence has no auto-restart, it is loaded back by the data fabric service; only reports the
+    // active subscription for DFX, never changes the subscription state.
+    bool OnGeofenceRemoved();
 private:
     // mutex_ is held for the state transitions only, the dependencies are called outside of it because they
     // call their system ability synchronously. A caller which finds a transition in progress waits for it.

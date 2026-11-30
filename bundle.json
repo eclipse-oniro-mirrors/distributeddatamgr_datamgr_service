@@ -108,7 +108,6 @@
                 "icu",
                 "distributed_notification_service",
                 "location",
-                "preferences",
                 "init"
             ],
             "third_party": [

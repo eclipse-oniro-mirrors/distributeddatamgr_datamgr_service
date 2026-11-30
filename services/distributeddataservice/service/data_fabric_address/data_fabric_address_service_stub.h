@@ -17,8 +17,8 @@
 #define DATA_FABRIC_ADDRESS_SERVICE_STUB_H
 
 #include "feature/feature_system.h"
+#include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
-#include "i_data_fabric_address.h"
 #include "iremote_proxy.h"
 
 namespace OHOS {

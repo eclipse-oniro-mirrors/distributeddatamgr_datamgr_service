@@ -724,3 +724,137 @@ HWTEST_F(DataFabricAddressServiceStubTest, DataFabricAddressServiceStubTest028, 
     std::string deviceType = OHOS::system::GetParameter("const.product.devicetype", "");
     EXPECT_EQ(stub.IsTargetsDeviceTypes(), deviceType == "phone");
 }
+
+/**
+ * @tc.name: DataFabricAddressParams_Unmarshal_EmptyParcel_ReturnsFalse
+ * @tc.desc: Test Unmarshal fails when the parcel has no scenario.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, DataFabricAddressParams_Unmarshal_EmptyParcel_ReturnsFalse,
+    TestSize.Level0)
+{
+    MessageParcel data;
+    DataFabricAddressParams params;
+    EXPECT_FALSE(params.Unmarshal(data));
+}
+
+/**
+ * @tc.name: ReferenceLocationInfo_Unmarshal_MissingPointCount_ReturnsFalse
+ * @tc.desc: Test Unmarshal fails when the point count is missing.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, ReferenceLocationInfo_Unmarshal_MissingPointCount_ReturnsFalse,
+    TestSize.Level0)
+{
+    MessageParcel data;
+    data.WriteInt32(static_cast<int32_t>(ActionType::SUBSCRIPTION));
+    ReferenceLocationInfo info;
+    EXPECT_FALSE(info.Unmarshal(data));
+}
+
+/**
+ * @tc.name: ReferenceLocationInfo_Unmarshal_PointsCountExceedsMax_ReturnsFalse
+ * @tc.desc: Test Unmarshal rejects a point count greater than the upper limit.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, ReferenceLocationInfo_Unmarshal_PointsCountExceedsMax_ReturnsFalse,
+    TestSize.Level0)
+{
+    MessageParcel data;
+    data.WriteInt32(static_cast<int32_t>(ActionType::SUBSCRIPTION));
+    data.WriteInt32(129);
+    ReferenceLocationInfo info;
+    EXPECT_FALSE(info.Unmarshal(data));
+}
+
+/**
+ * @tc.name: LocationInfo_Unmarshal_MissingCoordinateSystem_ReturnsFalse
+ * @tc.desc: Test Unmarshal fails when the coordinate system is missing.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, LocationInfo_Unmarshal_MissingCoordinateSystem_ReturnsFalse,
+    TestSize.Level0)
+{
+    MessageParcel data;
+    data.WriteInt32(static_cast<int32_t>(LabelType::HOME));
+    LocationInfo info;
+    EXPECT_FALSE(info.Unmarshal(data));
+}
+
+/**
+ * @tc.name: LocationPoint_Unmarshal_MissingLatitude_ReturnsFalse
+ * @tc.desc: Test Unmarshal fails when the latitude is missing.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, LocationPoint_Unmarshal_MissingLatitude_ReturnsFalse, TestSize.Level0)
+{
+    MessageParcel data;
+    LocationPoint point;
+    EXPECT_FALSE(point.Unmarshal(data));
+}
+
+/**
+ * @tc.name: LocationPoint_Unmarshal_MissingLongitude_ReturnsFalse
+ * @tc.desc: Test Unmarshal fails when the longitude is missing.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, LocationPoint_Unmarshal_MissingLongitude_ReturnsFalse, TestSize.Level0)
+{
+    MessageParcel data;
+    data.WriteDouble(31.0);
+    LocationPoint point;
+    EXPECT_FALSE(point.Unmarshal(data));
+}
+
+/**
+ * @tc.name: DataFabricAddressParams_OperatorLess_ComparesAllFields
+ * @tc.desc: Test the map key comparison covers action, point count, label, coordinate system, latitude,
+ *           longitude and scenario.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceStubTest, DataFabricAddressParams_OperatorLess_ComparesAllFields, TestSize.Level0)
+{
+    DataFabricAddressParams base;
+    base.scenarioType = BusinessScenario::SCENARIO_NAVIGATION_COMMUTE;
+    base.locationInfo.actionType = ActionType::SUBSCRIPTION;
+    base.locationInfo.points = {
+        { LabelType::HOME, CoordinateSystemType::WGS84, { 31.0, 121.0 } }
+    };
+
+    DataFabricAddressParams actionOther = base;
+    actionOther.locationInfo.actionType = ActionType::UPDATE;
+    EXPECT_TRUE(base < actionOther);
+
+    DataFabricAddressParams emptyPoints = base;
+    emptyPoints.locationInfo.points.clear();
+    EXPECT_TRUE(emptyPoints < base);
+
+    DataFabricAddressParams companyOther = base;
+    companyOther.locationInfo.points[0].labelType = LabelType::COMPANY;
+    EXPECT_TRUE(base < companyOther);
+
+    DataFabricAddressParams gcj02Other = base;
+    gcj02Other.locationInfo.points[0].coordinateSystemType = CoordinateSystemType::GCJ02;
+    EXPECT_TRUE(base < gcj02Other);
+
+    DataFabricAddressParams latitudeOther = base;
+    latitudeOther.locationInfo.points[0].locationPoint.latitude = 32.0;
+    EXPECT_TRUE(base < latitudeOther);
+
+    DataFabricAddressParams longitudeOther = base;
+    longitudeOther.locationInfo.points[0].locationPoint.longitude = 122.0;
+    EXPECT_TRUE(base < longitudeOther);
+
+    DataFabricAddressParams scenarioOther = base;
+    scenarioOther.scenarioType = static_cast<BusinessScenario>(1);
+    EXPECT_TRUE(base < scenarioOther);
+
+    EXPECT_FALSE(base < base);
+}

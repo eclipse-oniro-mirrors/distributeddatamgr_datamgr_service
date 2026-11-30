@@ -38,6 +38,7 @@ public:
     int32_t Subscribe(const DataFabricAddressParams& inputParams,
         sptr<IDataFabricAddressCallback> callback) override;
     int32_t Unsubscribe(const DataFabricAddressParams& inputParams) override;
+    int32_t OnBind(const BindInfo &bindInfo) override;
 private:
     class DeathRecipientListener : public IRemoteObject::DeathRecipient {
     public:
@@ -67,6 +68,8 @@ private:
         bool IsAbilityInited();
         int32_t OnSystemAbilityAdded(int32_t systemAbilityId, const std::string &deviceId) override;
         int32_t OnSystemAbilityRemoved(int32_t systemAbilityId, const std::string &deviceId) override;
+        // Loads the geofence service back after it was killed, the client restores the subscription.
+        static void LoadGeofenceService();
     private:
         std::atomic<bool> isInited_ { false };
     };
@@ -79,6 +82,9 @@ private:
         std::shared_ptr<DataFabricAddressStatic> staticActs_;
     };
     static Factory factory_;
+    // Executor bound to the feature. Cached statically because the geofence SA callbacks run on the
+    // static acts, which outlive the lazily created service instance (same as data_share).
+    static BindInfo binderInfo_;
     int32_t ValidateParams(const DataFabricAddressParams &inputParams, NativePreferences::LocationPoint& homePoint,
         NativePreferences::LocationPoint& companyPoint);
     bool AddCallback(const DataFabricAddressParams& inputParams, sptr<IDataFabricAddressCallback> callback);

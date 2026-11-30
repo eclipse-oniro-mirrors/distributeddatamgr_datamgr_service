@@ -15,6 +15,8 @@
 
 #include "navigation_passive_location_handler.h"
 
+#include <cinttypes>
+
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_event_dfx.h"
 #include "locator_impl.h"
@@ -32,9 +34,6 @@ using namespace DistributedData;
 const int32_t ON_REMOTE_OBJECT_FAILED_CODE = -1;
 const int32_t LOCATION_NO_POWER_TIME_INTERVAL = 1;
 const int32_t LOCATION_NO_POWER_DISTANCE_INTERVAL = 10;
-// The report keeps the first and the last waypoint plus at most 64 middle waypoints, so collecting
-// twice that number is enough and bounds the buffer of a navigation which never receives an end event.
-constexpr size_t MAX_COLLECTED_WAYPOINT_COUNT = 128;
 
 NavigationPassiveLocationHandler &NavigationPassiveLocationHandler::GetInstance()
 {
@@ -72,11 +71,24 @@ int32_t NavigationPassiveLocationHandler::DoSubscribePassiveLocation()
         return NativePreferences::INTERNAL_EXCEPTION;
     }
 
-    sptr<Location::ILocatorCallback> callback =
-        sptr<PassiveLocatingCallback>(new (std::nothrow) PassiveLocatingCallback());
+    sptr<Location::ILocatorCallback> callback { nullptr };
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback = passiveCallback_;
+    }
     if (callback == nullptr) {
-        ZLOGE("Failed to create location callback.");
-        return NativePreferences::INTERNAL_EXCEPTION;
+        callback = sptr<PassiveLocatingCallback>(new (std::nothrow) PassiveLocatingCallback());
+        if (callback == nullptr) {
+            ZLOGE("Failed to create location callback.");
+            return NativePreferences::INTERNAL_EXCEPTION;
+        }
+    } else if (stopFailed_.load()) {
+        // StopLocatingV9 removed the callback from the SDK recovery table before the failed stop.
+        // Try to clear the possible stale remote request before restarting with the same callback.
+        int32_t stopRet = locator->StopLocatingV9(callback);
+        if (stopRet != Location::LocationErrCode::ERRCODE_SUCCESS) {
+            ZLOGW("Failed to clean the stale locating request, ret:%{public}d", stopRet);
+        }
     }
 
     auto requestConfig = std::make_unique<Location::RequestConfig>();
@@ -93,6 +105,7 @@ int32_t NavigationPassiveLocationHandler::DoSubscribePassiveLocation()
     std::lock_guard<std::mutex> lock(mutex_);
     passiveCallback_ = callback;
     isSubscribed_.store(true);
+    stopFailed_.store(false);
     return NativePreferences::RUN_OK;
 }
 
@@ -102,22 +115,29 @@ int32_t NavigationPassiveLocationHandler::UnsubscribePassiveLocation()
     sptr<Location::ILocatorCallback> callback { nullptr };
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!isSubscribed_.load()) {
+        if (!isSubscribed_.load() && !stopFailed_.load()) {
             ZLOGI("Passive location has not been subscribed.");
             return NativePreferences::RUN_OK;
         }
         callback = passiveCallback_;
         if (callback == nullptr) {
             isSubscribed_.store(false);
+            stopFailed_.store(false);
             ZLOGI("The callback is null, does't need to unsubscribed.");
             return NativePreferences::RUN_OK;
         }
     }
-    // StopLocatingV9 calls the locator service synchronously, stop it without the handler lock. The state
-    // is kept until it returns so that a failure keeps the passive location subscribed.
+    // StopLocatingV9 calls the locator service synchronously, stop it without the handler lock. On
+    // failure the callback is kept because StopLocatingV9 already removed it from the SDK recovery
+    // table, the next subscribe or unsubscribe reuses it to clean up and restart.
     int32_t ret = DoUnsubscribePassiveLocation(callback);
     // The event is reported outside the handler lock, the write may block.
     if (ret != NativePreferences::RUN_OK) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            isSubscribed_.store(false);
+            stopFailed_.store(true);
+        }
         RADAR_REPORT(CLIENT_REQUEST, PASSIVE_LOCATION_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE",
             PASSIVE_LOCATION_UNSUBSCRIBE_FAILED);
         return ret;
@@ -126,6 +146,7 @@ int32_t NavigationPassiveLocationHandler::UnsubscribePassiveLocation()
         std::lock_guard<std::mutex> lock(mutex_);
         passiveCallback_ = nullptr;
         isSubscribed_.store(false);
+        stopFailed_.store(false);
     }
     ZLOGI("UnsubscribePassiveLocation exit.");
     return NativePreferences::RUN_OK;
@@ -150,29 +171,7 @@ int32_t NavigationPassiveLocationHandler::DoUnsubscribePassiveLocation(
 
 void NavigationPassiveLocationHandler::AddWaypoints(const Waypoint &waypoint)
 {
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints_.push_back(waypoint);
-    if (waypoints_.size() > MAX_COLLECTED_WAYPOINT_COUNT) {
-        // The first waypoint is the trip start and the last one is the trip end, so only the oldest
-        // middle waypoint is dropped.
-        waypoints_.erase(waypoints_.begin() + 1);
-        ZLOGW("The collected waypoints exceed %{public}zu, drop the oldest middle waypoint.",
-            MAX_COLLECTED_WAYPOINT_COUNT);
-    }
-    ZLOGI("AddWaypoints current size:%{public}zu", waypoints_.size());
-}
-
-void NavigationPassiveLocationHandler::ReadWaypoints(std::vector<Waypoint> &waypoints)
-{
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints = waypoints_;
-}
-
-void NavigationPassiveLocationHandler::ClearWaypoints()
-{
-    ZLOGI("ClearWaypoints enter.");
-    std::lock_guard<std::mutex> lock(waypointsMutex_);
-    waypoints_.clear();
+    NavigationLiveViewMonitor::GetInstance().AddWaypointToActiveNavigations(waypoint);
 }
 
 int32_t PassiveLocatingCallback::OnRemoteRequest(
@@ -232,11 +231,14 @@ void PassiveLocatingCallback::OnErrorReport(const int errorCode)
 
 void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::LocationPoint &point)
 {
-    ZLOGI("HandlePassiveLocation enter.");
+    ZLOGD("HandlePassiveLocation enter.");
     if (!NavigationLiveViewMonitor::GetInstance().HasActiveNavigation()) {
         ZLOGD("There is no navigation in progress, ignore the passive location.");
         return;
     }
+    const int64_t timestamp = NavigationCommonUtil::GetNowSecondTimestamp();
+    ZLOGD("Passive location report timestamp=%{public}" PRId64 ", latitude=%{private}.6f, "
+        "longitude=%{private}.6f", timestamp, point.latitude, point.longitude);
     double distanceFromHome = 0.0;
     double distanceFromCompany = 0.0;
     if (!NavigationCommonUtil::GetDistance(point, NavigationLiveViewMonitor::GetInstance().GetHomePoint(),
@@ -245,13 +247,12 @@ void PassiveLocatingCallback::HandlePassiveLocation(const NativePreferences::Loc
         ZLOGE("Failed to get the distance from current location to home or company.");
         return;
     }
-    if (distanceFromHome >= DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE &&
-        distanceFromCompany >= DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE) {
+    if (distanceFromHome > DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE &&
+        distanceFromCompany > DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE) {
         ZLOGE("The distance from current location to home and company all are greater than %{public}f, "
             "the location data is invalid.", DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE);
         return;
     }
-    int64_t timestamp = NavigationCommonUtil::GetNowSecondTimestamp();
     NavigationPassiveLocationHandler::GetInstance().AddWaypoints(Waypoint::FromLocationPoint(point, timestamp));
 }
 } // End of namespace DataFabricAddress

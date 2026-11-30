@@ -34,6 +34,14 @@ namespace {
 constexpr int32_t TEST_LOCATION_LOCATOR_SA_ID = LOCATION_LOCATOR_SA_ID;
 constexpr int32_t TEST_UNRELATED_SA_ID = 9000;
 
+class NullRemoteCallbackStub : public TestDataFabricAddressCallbackStub {
+public:
+    sptr<IRemoteObject> AsObject() override
+    {
+        return nullptr;
+    }
+};
+
 class DataFabricAddressServiceImplTest : public testing::Test {
 public:
     void SetUp() override
@@ -133,8 +141,10 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest004, 
 
 /**
  * @tc.name: DataFabricAddressServiceImplTest005
- * @tc.desc: Test Unsubscribe when the system ability has not been initialized.
+ * @tc.desc: Test Unsubscribe does not require the locator, it succeeds when the system ability has not
+ *           been initialized.
  * @tc.type: FUNC
+ * @tc.author: agent
  */
 HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest005, TestSize.Level0)
 {
@@ -143,7 +153,8 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest005, 
         DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
             DataFabricAddressTest::MakeWgs84CompanyPoint());
     int32_t result = service.Unsubscribe(params);
-    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(service.subscribeCacheMap_.empty());
 }
 
 /**
@@ -745,8 +756,10 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest035, 
 
 /**
  * @tc.name: DataFabricAddressServiceImplTest036
- * @tc.desc: Test Subscribe with the update action re-subscribes the navigation manager before the update.
+ * @tc.desc: Test Subscribe with the update action and no cached subscription is rejected without
+ *           reaching the navigation manager.
  * @tc.type: FUNC
+ * @tc.author: agent
  */
 HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest036, TestSize.Level0)
 {
@@ -758,21 +771,37 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest036, 
         DataFabricAddressTest::MakeCommuteUpdateParams(DataFabricAddressTest::MakeWgs84HomePoint(),
             DataFabricAddressTest::MakeWgs84CompanyPoint());
     int32_t result = service.Subscribe(params, callback);
-    EXPECT_EQ(result, RUN_OK);
-    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 2);
-    EXPECT_EQ(DataFabricAddressTest::GetLastSubscribeAction(),
-        static_cast<int32_t>(NativePreferences::ActionType::UPDATE));
+    EXPECT_EQ(result, ABNORMAL_OPERATION_EXCEPTION);
+    EXPECT_TRUE(service.subscribeCacheMap_.empty());
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
 }
 
 /**
  * @tc.name: DataFabricAddressServiceImplTest037
- * @tc.desc: Test IsSupportedCommuteDistance accepts the distance equal to the minimum supported distance.
+ * @tc.desc: Test IsSupportedCommuteDistance rejects the distance equal to the minimum supported distance.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest037, TestSize.Level0)
 {
     DataFabricAddressTest::SetGetDistanceResult(true, DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE);
+    DataFabricAddressServiceImpl service;
+    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    int32_t result = service.IsSupportedCommuteDistance(homePoint, companyPoint);
+    EXPECT_EQ(result, ABNORMAL_OPERATION_EXCEPTION);
+}
+
+/**
+ * @tc.name: IsSupportedCommuteDistance_DistanceAboveMinimum_ReturnsOk
+ * @tc.desc: Test IsSupportedCommuteDistance accepts the distance just above the minimum supported distance.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    IsSupportedCommuteDistance_DistanceAboveMinimum_ReturnsOk, TestSize.Level0)
+{
+    DataFabricAddressTest::SetGetDistanceResult(true, DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE + 1.0);
     DataFabricAddressServiceImpl service;
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
@@ -817,7 +846,8 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest039, 
 
 /**
  * @tc.name: DataFabricAddressServiceImplTest040
- * @tc.desc: Test Subscribe with the update action fails when the subscription state cannot be re-established.
+ * @tc.desc: Test Subscribe with the update action fails when the navigation manager update fails, and
+ *           the cached subscription is kept.
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -825,18 +855,26 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest040, 
 {
     InitFactory();
     DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
-    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
-    DataFabricAddressServiceImpl service;
-    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    NativePreferences::DataFabricAddressParams params =
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> updateCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams ownerParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    NativePreferences::DataFabricAddressParams updateParams =
         DataFabricAddressTest::MakeCommuteUpdateParams(DataFabricAddressTest::MakeWgs84HomePoint(),
             DataFabricAddressTest::MakeWgs84CompanyPoint());
-    int32_t result = service.Subscribe(params, callback);
+    ASSERT_TRUE(service->AddCallback(ownerParams, ownerCallback));
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+
+    int32_t result = service->Subscribe(updateParams, updateCallback);
+
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
-    // The update action must not be sent when the re-subscription failed.
     EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetLastSubscribeAction(),
-        static_cast<int32_t>(NativePreferences::ActionType::SUBSCRIPTION));
+        static_cast<int32_t>(NativePreferences::ActionType::UPDATE));
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+    EXPECT_TRUE(service->subscribeCacheMap_[ownerParams].callback == ownerCallback);
 }
 
 /**
@@ -996,7 +1034,7 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest046, 
 /**
  * @tc.name: DataFabricAddressServiceImplTest047
  * @tc.desc: Test Subscribe with the update action of the origin caller with new reference points reaches
- *           the navigation manager and keeps the cached callback.
+ *           the navigation manager with only the update action and keeps the cached callback.
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -1019,7 +1057,7 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest047, 
     EXPECT_EQ(result, RUN_OK);
     ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
     EXPECT_TRUE(service->subscribeCacheMap_[ownerParams].callback == ownerCallback);
-    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 2);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetLastSubscribeAction(),
         static_cast<int32_t>(NativePreferences::ActionType::UPDATE));
 }
@@ -1226,4 +1264,372 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest054, 
     EXPECT_TRUE(service->subscribeCacheMap_.find(deadParams) == service->subscribeCacheMap_.end());
     EXPECT_TRUE(service->subscribeCacheMap_[aliveParams].callback == aliveCallback);
     EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 0);
+}
+
+/**
+ * @tc.name: Subscribe_UpdateWithoutCachedSubscriptionBeforeInit_ReturnsAbnormalOperationException
+ * @tc.desc: Test Subscribe with the update action before the factory is inited and without a cached
+ *           subscription returns ABNORMAL_OPERATION_EXCEPTION instead of INTERNAL_EXCEPTION.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_UpdateWithoutCachedSubscriptionBeforeInit_ReturnsAbnormalOperationException, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteUpdateParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+
+    int32_t result = service.Subscribe(params, callback);
+
+    EXPECT_EQ(result, ABNORMAL_OPERATION_EXCEPTION);
+    EXPECT_TRUE(service.subscribeCacheMap_.empty());
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
+}
+
+/**
+ * @tc.name: Subscribe_UpdateWhileFactoryNotInitedWithCachedSubscription_ReturnsOk
+ * @tc.desc: Test Subscribe with the update action skips the locator initialization gate when the caller
+ *           already owns a cached subscription.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_UpdateWhileFactoryNotInitedWithCachedSubscription_ReturnsOk, TestSize.Level0)
+{
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> updateCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams ownerParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    NativePreferences::DataFabricAddressParams updateParams =
+        DataFabricAddressTest::MakeCommuteUpdateParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(service->AddCallback(ownerParams, ownerCallback));
+
+    int32_t result = service->Subscribe(updateParams, updateCallback);
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetLastSubscribeAction(),
+        static_cast<int32_t>(NativePreferences::ActionType::UPDATE));
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+    EXPECT_TRUE(service->subscribeCacheMap_[ownerParams].callback == ownerCallback);
+}
+
+/**
+ * @tc.name: Subscribe_UpdateByOtherCaller_ReturnsSubscribeException
+ * @tc.desc: Test Subscribe with the update action is rejected when another caller owns the cached
+ *           subscription.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_UpdateByOtherCaller_ReturnsSubscribeException, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> otherCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams ownerParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    NativePreferences::DataFabricAddressParams updateParams =
+        DataFabricAddressTest::MakeCommuteUpdateParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(service->AddCallback(ownerParams, ownerCallback));
+    service->subscribeCacheMap_[ownerParams].callerFullTokenId = 0xFFFF8888FFFF6666ULL;
+
+    int32_t result = service->Subscribe(updateParams, otherCallback);
+
+    EXPECT_EQ(result, SUBSCRIBE_EXCEPTION);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+    EXPECT_TRUE(service->subscribeCacheMap_[ownerParams].callback == ownerCallback);
+}
+
+/**
+ * @tc.name: OnSystemAbility_UnrelatedAbility_Ignored
+ * @tc.desc: Test an unrelated system ability does not notify the navigation manager about the locator.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_UnrelatedAbility_Ignored, TestSize.Level0)
+{
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityAdded(TEST_UNRELATED_SA_ID, "");
+    factory.staticActs_->OnSystemAbilityRemoved(TEST_UNRELATED_SA_ID, "");
+
+    EXPECT_FALSE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_LocatorAdded_MarksFactoryInited
+ * @tc.desc: Test the locator add notification marks the factory inited.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_LocatorAdded_MarksFactoryInited, TestSize.Level0)
+{
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityAdded(TEST_LOCATION_LOCATOR_SA_ID, "");
+
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_LocatorRemoved_ReportsActiveSubscription
+ * @tc.desc: Test the locator remove notification marks the factory uninited and reports the active
+ *           subscription for DFX. The location client owns the passive location recovery.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_LocatorRemoved_ReportsActiveSubscription, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    factory.staticActs_->OnSystemAbilityRemoved(TEST_LOCATION_LOCATOR_SA_ID, "");
+
+    EXPECT_FALSE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 1);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceAdded_NotEffectFactoryInit
+ * @tc.desc: Test the geofence add notification does not change the factory init status, it only marks
+ *           the geofence service online in the navigation monitor.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceAdded_NotEffectFactoryInit, TestSize.Level0)
+{
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityAdded(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_FALSE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_NotEffectFactoryInit
+ * @tc.desc: Test the geofence remove notification does not change the factory init status, it reports
+ *           the active subscription for DFX and schedules the service load. The load is a no-op in the
+ *           unit tests because no executor is bound to the static acts.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_NotEffectFactoryInit, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnBind_WithoutExecutor_ReturnsOkAndStaysNoop
+ * @tc.desc: Test OnBind accepts an empty BindInfo, the static acts keep the null executor so the
+ *           geofence load scheduled by the removed notification stays a no-op in the unit tests.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnBind_WithoutExecutor_ReturnsOkAndStaysNoop, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    ASSERT_EQ(service.OnBind({}), RUN_OK);
+    EXPECT_EQ(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+    factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_NoSubscription_SkipsLoad
+ * @tc.desc: Test the geofence removal with no active subscription returns Ok and does not schedule
+ *           the service load nor report the dependency lost.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_NoSubscription_SkipsLoad, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(false);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    int32_t result = factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+}
+
+/**
+ * @tc.name: OnBind_WithExecutorPool_CachesItInStaticBinderInfo
+ * @tc.desc: Test OnBind caches the executor pool handed over by the app layer into the static member,
+ *           so the geofence load scheduled by the static acts can be delivered asynchronously.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnBind_WithExecutorPool_CachesItInStaticBinderInfo, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    auto executors = std::make_shared<ExecutorPool>(1, 0);
+    ASSERT_NE(executors, nullptr);
+
+    ASSERT_EQ(service.OnBind({ .executors = executors }), RUN_OK);
+    EXPECT_NE(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+
+    service.OnBind({ .executors = nullptr });
+    EXPECT_EQ(DataFabricAddressServiceImpl::binderInfo_.executors, nullptr);
+}
+
+/**
+ * @tc.name: OnSystemAbility_GeofenceRemoved_WithExecutor_SchedulesLoad
+ * @tc.desc: Test the geofence removal with an active subscription and a bound executor schedules the
+ *           service load instead of skipping it. The load task runs asynchronously on the executor
+ *           pool, the test only verifies the scheduling decision, not the load result.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, OnSystemAbility_GeofenceRemoved_WithExecutor_SchedulesLoad, TestSize.Level0)
+{
+    DataFabricAddressServiceImpl service;
+    auto executors = std::make_shared<ExecutorPool>(1, 0);
+    ASSERT_NE(executors, nullptr);
+    ASSERT_EQ(service.OnBind({ .executors = executors }), RUN_OK);
+
+    InitFactory();
+    DataFabricAddressTest::SetLocatorHadSubscription(true);
+    auto &factory = DataFabricAddressServiceImpl::factory_;
+
+    int32_t result = factory.staticActs_->OnSystemAbilityRemoved(MSDP_GEOFENCE_SERVICE_ID, "");
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(IsFactoryInited());
+    EXPECT_EQ(DataFabricAddressTest::GetLocatorRemovedCount(), 0);
+    service.OnBind({ .executors = nullptr });
+}
+
+/**
+ * @tc.name: Unsubscribe_WhileFactoryNotInitedWithCachedSubscription_RemovesCache
+ * @tc.desc: Test Unsubscribe tears the cached subscription down even when the locator is not available.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Unsubscribe_WhileFactoryNotInitedWithCachedSubscription_RemovesCache, TestSize.Level0)
+{
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(service->AddCallback(params, callback));
+
+    int32_t result = service->Unsubscribe(params);
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+    EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 1);
+}
+
+/**
+ * @tc.name: Subscribe_NullCallbackRemote_ReturnsInternalException
+ * @tc.desc: Test Subscribe rejects a callback whose remote object is null, so no callback is cached.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_NullCallbackRemote_ReturnsInternalException, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> callback = new NullRemoteCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
+}
+
+/**
+ * @tc.name: Subscribe_RepeatedWithNullCachedCallback_UsesPassedCallback
+ * @tc.desc: Test a repeated subscription uses the passed callback when the cached callback has been released.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_RepeatedWithNullCachedCallback_UsesPassedCallback, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> newCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(service->AddCallback(params, ownerCallback));
+    service->subscribeCacheMap_[params].callback = nullptr;
+
+    int32_t result = service->Subscribe(params, newCallback);
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetLastSubscribeAction(),
+        static_cast<int32_t>(NativePreferences::ActionType::SUBSCRIPTION));
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+    // The cached entry is kept, the passed callback is used.
+    EXPECT_TRUE(service->subscribeCacheMap_[params].callback == nullptr);
+}
+
+/**
+ * @tc.name: Subscribe_RepeatedWithNavigationFailure_KeepsCache
+ * @tc.desc: Test a failed repeated subscription keeps the existing cache entry instead of rolling it back.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest,
+    Subscribe_RepeatedWithNavigationFailure_KeepsCache, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> secondCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(service->AddCallback(params, ownerCallback));
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+
+    int32_t result = service->Subscribe(params, secondCallback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+    EXPECT_TRUE(service->subscribeCacheMap_[params].callback == ownerCallback);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 1);
 }

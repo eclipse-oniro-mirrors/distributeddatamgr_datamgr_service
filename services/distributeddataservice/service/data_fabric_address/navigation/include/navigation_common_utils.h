@@ -33,6 +33,7 @@ public:
     static int64_t GetNowSecondTimestamp();
     static bool GetDistance(const NativePreferences::LocationPoint& startPoint,
         const NativePreferences::LocationPoint& endPoint, double& distance);
+    // Returns true when the distance is less than or equal to the threshold.
     static bool IsDistanceLessThan(const NativePreferences::LocationPoint& startPoint,
         const NativePreferences::LocationPoint& endPoint, double threshold);
     // Convert the GCJ02 coordinate system to the WGS84 coordinate system

@@ -15,13 +15,15 @@
 
 #include "navigation_live_view_monitor.h"
 
+#include <cinttypes>
 #include <dlfcn.h>
+
+#include <utility>
 
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_event_dfx.h"
 #include "log_print.h"
 #include "navigation_common_utils.h"
-#include "navigation_passive_location_handler.h"
 
 #undef LOG_TAG
 #define LOG_TAG "NavigationLiveViewMonitor"
@@ -30,11 +32,11 @@ namespace OHOS {
 namespace DataFabricAddress {
 using namespace DistributedData;
 const size_t WAYPOINT_MIN_SIZE = 2;
-const size_t WAYPOINT_MAX_SIZE = 64;
+const size_t WAYPOINT_MAX_SIZE = WaypointPolicy::MAX_REPORT_COUNT;
 const size_t REPORT_MAX_SIZE = 10240;
 // The live view may never deliver an end event, so an active record older than this is treated as
 // stale and dropped by the next navigation start.
-constexpr int64_t STALE_NAVIGATION_SECONDS = 12 * 60 * 60;
+constexpr int64_t STALE_NAVIGATION_SECONDS = 6 * 60 * 60;
 constexpr double DEFAULT_INVALID_LAT_VALUE = 100.0;
 constexpr double DEFAULT_INVALID_LNG_VALUE = 200.0;
 
@@ -92,10 +94,8 @@ int32_t NavigationLiveViewMonitor::SubscribeNavigationLiveView(
     ZLOGI("Enter");
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (isSubscribed_.load()) {
-            // The previous subscriber may have died without the monitor being unsubscribed, in which
-            // case the cached callback is a dead proxy. Refresh the reference points and the callback so
-            // that the new subscriber receives the reports instead of a silently discarded callback.
+        if (isSubscribed_.load() && geofenceServiceAlive_.load()) {
+            // The cached callback may be a dead proxy, refresh the subscriber data on re-subscribe.
             if (callback != nullptr) {
                 homePoint_ = homePoint;
                 companyPoint_ = companyPoint;
@@ -104,6 +104,9 @@ int32_t NavigationLiveViewMonitor::SubscribeNavigationLiveView(
             }
             ZLOGI("Navigation live view monitor has been subscribed.");
             return NativePreferences::RUN_OK;
+        }
+        if (isSubscribed_.load() && !geofenceServiceAlive_.load()) {
+            ZLOGI("The geofence service is offline, resubscribe the live view below.");
         }
     }
     if (callback == nullptr) {
@@ -156,6 +159,7 @@ int32_t NavigationLiveViewMonitor::DoSubscribeNavigationLiveView(
     observer_ = observer;
     callback_ = callback;
     isSubscribed_.store(true);
+    geofenceServiceAlive_.store(true);
     return NativePreferences::RUN_OK;
 }
 
@@ -215,6 +219,9 @@ int32_t NavigationLiveViewMonitor::DoUnsubscribeNavigationLiveView()
     callback_ = nullptr;
     isSubscribed_.store(false);
     isUnsubscribing_.store(false);
+    // The alive flag is only maintained while the monitor is subscribed, a fresh subscription
+    // installs it again after the geofence call succeeds.
+    geofenceServiceAlive_.store(false);
     return NativePreferences::RUN_OK;
 }
 
@@ -249,10 +256,34 @@ bool NavigationLiveViewMonitor::HasActiveNavigation()
     return observer_->HasActiveNavigation();
 }
 
+void NavigationLiveViewMonitor::AddWaypointToActiveNavigations(const Waypoint &waypoint)
+{
+    sptr<LiveViewObserverImpl> observer;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        observer = observer_;
+    }
+    if (observer != nullptr) {
+        observer->AddWaypoint(waypoint);
+    }
+}
+
 NativePreferences::LocationPoint NavigationLiveViewMonitor::GetCompanyPoint()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return companyPoint_;
+}
+
+void NavigationLiveViewMonitor::SetGeofenceServiceAlive(bool alive)
+{
+    // Atomic: called from the samgr status callback thread, consulted outside the lock.
+    geofenceServiceAlive_.store(alive);
+    ZLOGI("SetGeofenceServiceAlive:%{public}d", alive ? 1 : 0);
+}
+
+bool NavigationLiveViewMonitor::IsGeofenceServiceAlive()
+{
+    return geofenceServiceAlive_.load();
 }
 
 int32_t LiveViewObserverImpl::OnRemoteRequest(uint32_t code, MessageParcel &data,
@@ -306,7 +337,7 @@ void LiveViewObserverImpl::HandleLiveViewStart(const LiveViewEvent &event)
     // The end event of a navigation may be lost, drop the records which have not been refreshed for
     // too long so that a new navigation reusing the same key is not merged with the stale one.
     for (auto it = activeRecords_.begin(); it != activeRecords_.end();) {
-        if (now - it->second > STALE_NAVIGATION_SECONDS) {
+        if (now - it->second.startTimestamp > STALE_NAVIGATION_SECONDS) {
             ZLOGW("The live view record %{public}s is stale, remove it.", it->first.c_str());
             it = activeRecords_.erase(it);
         } else {
@@ -320,15 +351,16 @@ void LiveViewObserverImpl::HandleLiveViewStart(const LiveViewEvent &event)
         return;
     }
 
-    activeRecords_.emplace(recordKey, now);
-    ZLOGI("Navigation start, key:%{public}s", recordKey.c_str());
-    NavigationPassiveLocationHandler::GetInstance().ClearWaypoints();
+    // Each navigation keeps its own waypoints, a new navigation starts with an empty buffer.
+    activeRecords_.emplace(recordKey, NavigationRecord { now, {} });
+    ZLOGI("Navigation start, key:%{public}s, startTimestamp:%{public}" PRId64, recordKey.c_str(), now);
 }
 
 void LiveViewObserverImpl::HandleLiveViewEnd(const LiveViewEvent &event)
 {
     ZLOGI("HandleLiveViewEnd enter.");
     int64_t startTimestamp = 0;
+    std::vector<Waypoint> waypoints;
     const std::string recordKey = BuildRecordKey(event.bundleName, event.notificationId);
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -337,22 +369,20 @@ void LiveViewObserverImpl::HandleLiveViewEnd(const LiveViewEvent &event)
             ZLOGW("Live view %{public}s has not been record.", recordKey.c_str());
             return;
         }
-        startTimestamp = it->second;
+        startTimestamp = it->second.startTimestamp;
+        waypoints = std::move(it->second.waypoints);
         activeRecords_.erase(it);
     }
 
     std::string result;
-    if (!ConstructReportResult(startTimestamp, event.bundleName, result)) {
+    if (!ConstructReportResult(startTimestamp, event.bundleName, recordKey, waypoints, result)) {
         NavigationLiveViewMonitor::GetInstance().ReportNavigationData(NativePreferences::StatusCode::FAILURE, "");
         RADAR_REPORT(NOTIFICATION_EVENT, NAVIGATION_DATA_REPORT, RES_FAILED, "ERROR_CODE",
             REPORT_NAVIGATION_DATA_FAILED);
-        NavigationPassiveLocationHandler::GetInstance().ClearWaypoints();
-        return;
+    } else {
+        NavigationLiveViewMonitor::GetInstance().ReportNavigationData(NativePreferences::StatusCode::SUCCESS, result);
+        RADAR_REPORT(NOTIFICATION_EVENT, NAVIGATION_DATA_REPORT, RES_SUCCESS);
     }
-
-    NavigationLiveViewMonitor::GetInstance().ReportNavigationData(NativePreferences::StatusCode::SUCCESS, result);
-    RADAR_REPORT(NOTIFICATION_EVENT, NAVIGATION_DATA_REPORT, RES_SUCCESS);
-    NavigationPassiveLocationHandler::GetInstance().ClearWaypoints();
     ZLOGI("HandleLiveViewEnd exit.");
 }
 
@@ -362,21 +392,38 @@ bool LiveViewObserverImpl::HasActiveNavigation()
     return !activeRecords_.empty();
 }
 
+void LiveViewObserverImpl::AddWaypoint(const Waypoint &waypoint)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto &entry : activeRecords_) {
+        WaypointPolicy::Append(entry.second.waypoints, waypoint);
+    }
+}
+
 std::string LiveViewObserverImpl::BuildRecordKey(const std::string &bundleName, int32_t notificationId) const
 {
     return bundleName + "#" + std::to_string(notificationId);
 }
 
-bool LiveViewObserverImpl::IsReportableTrip(const std::vector<Waypoint> &allWaypoints)
+bool LiveViewObserverImpl::IsReportableTrip(const std::string &recordKey,
+    const std::vector<Waypoint> &allWaypoints)
 {
     if (allWaypoints.size() < WAYPOINT_MIN_SIZE) {
-        ZLOGE("The waypoints count can not less than %{public}zu.", WAYPOINT_MIN_SIZE);
+        ZLOGE("The waypoints count can not less than %{public}zu, key:%{public}s, count:%{public}zu.",
+            WAYPOINT_MIN_SIZE, recordKey.c_str(), allWaypoints.size());
         return false;
     }
-    NativePreferences::LocationPoint startPoint = allWaypoints.front().ToLocationPoint();
-    NativePreferences::LocationPoint endPoint = allWaypoints.back().ToLocationPoint();
+    const Waypoint &startWaypoint = allWaypoints.front();
+    const Waypoint &endWaypoint = allWaypoints.back();
+    NativePreferences::LocationPoint startPoint = startWaypoint.ToLocationPoint();
+    NativePreferences::LocationPoint endPoint = endWaypoint.ToLocationPoint();
+    ZLOGD("The navigation start latitude=%{private}.6f, longitude=%{private}.6f, startTimestamp=%{public}" PRId64
+        ", end latitude=%{private}.6f, longitude=%{private}.6f, endTimestamp=%{public}" PRId64 ", key:%{public}s",
+        startPoint.latitude, startPoint.longitude, startWaypoint.timestamp, endPoint.latitude, endPoint.longitude,
+        endWaypoint.timestamp, recordKey.c_str());
     if (NavigationCommonUtil::IsDistanceLessThan(startPoint, endPoint, DEFAULT_MIN_NAVIGATION_TRIP_DISTANCE)) {
-        ZLOGE("The trip is shorter than  %{public}f, skip reporting.", DEFAULT_MIN_NAVIGATION_TRIP_DISTANCE);
+        ZLOGE("The trip is shorter than or equal to %{public}f, skip reporting, key:%{public}s.",
+            DEFAULT_MIN_NAVIGATION_TRIP_DISTANCE, recordKey.c_str());
         return false;
     }
 
@@ -385,13 +432,15 @@ bool LiveViewObserverImpl::IsReportableTrip(const std::vector<Waypoint> &allWayp
     if (!NavigationCommonUtil::GetDistance(endPoint, NavigationLiveViewMonitor::GetInstance().GetHomePoint(),
         distanceFromHome) || !NavigationCommonUtil::GetDistance(endPoint,
         NavigationLiveViewMonitor::GetInstance().GetCompanyPoint(), distanceFromCompany)) {
-        ZLOGE("Failed to get the distance from navigation end point to home or company.");
+        ZLOGE("Failed to get the distance from navigation end point to home or company, key:%{public}s.",
+            recordKey.c_str());
         return false;
     }
-    if (distanceFromHome >= DEFAULT_MAX_NAVIGATION_END_DISTANCE &&
-        distanceFromCompany >= DEFAULT_MAX_NAVIGATION_END_DISTANCE) {
+    if (distanceFromHome > DEFAULT_MAX_NAVIGATION_END_DISTANCE &&
+        distanceFromCompany > DEFAULT_MAX_NAVIGATION_END_DISTANCE) {
         ZLOGE("The distance from navigation end point to home and company all are greater than %{public}f, "
-            "the navigation data is invalid.", DEFAULT_MAX_NAVIGATION_END_DISTANCE);
+            "the navigation data is invalid, key:%{public}s.", DEFAULT_MAX_NAVIGATION_END_DISTANCE,
+            recordKey.c_str());
         return false;
     }
     return true;
@@ -429,15 +478,15 @@ bool LiveViewObserverImpl::BuildNavigationResult(int64_t startTimestamp, int64_t
 }
 
 bool LiveViewObserverImpl::ConstructReportResult(int64_t startTimestamp, const std::string &bundleName,
-    std::string &result)
+    const std::string &recordKey, const std::vector<Waypoint> &waypoints, std::string &result)
 {
     int64_t endTimestamp = NavigationCommonUtil::GetNowSecondTimestamp();
-    std::vector<Waypoint> allWaypoints;
-    NavigationPassiveLocationHandler::GetInstance().ReadWaypoints(allWaypoints);
-    if (!IsReportableTrip(allWaypoints)) {
+    ZLOGD("Construct report, key:%{public}s, startTimestamp:%{public}" PRId64 ", endTimestamp:%{public}" PRId64
+        ", waypointCount:%{public}zu", recordKey.c_str(), startTimestamp, endTimestamp, waypoints.size());
+    if (!IsReportableTrip(recordKey, waypoints)) {
         return false;
     }
-    return BuildNavigationResult(startTimestamp, endTimestamp, bundleName, allWaypoints, result);
+    return BuildNavigationResult(startTimestamp, endTimestamp, bundleName, waypoints, result);
 }
 } // End of namespace DataFabricAddress
 } // End of namespace OHOS

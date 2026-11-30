@@ -33,6 +33,8 @@ void SetUnsubscribeNavigationManagerResult(int32_t result);
 int32_t GetSubscribeActionCount();
 int32_t GetLastSubscribeAction();
 int32_t GetUnsubscribeManagerCallCount();
+void SetLocatorHadSubscription(bool hadSubscription);
+int32_t GetLocatorRemovedCount();
 
 void ResetNavigationCommonUtilsMock();
 void SetGetDistanceResult(bool result, double distance);
@@ -64,6 +66,8 @@ bool GetLastReferenceLocation(NativePreferences::LocationPoint &homePoint,
 // observe the state and the lock of the manager while the dependency is being called.
 void SetNavigationDataCollectHook(std::function<void()> hook);
 int32_t GetNavigationDataCollectHookCallCount();
+// Drives the geofence service alive flag used by the subscribed early return of the navigation manager.
+void SetGeofenceServiceAlive(bool alive);
 } // namespace DataFabricAddressTest
 } // namespace OHOS
 #endif // DATA_FABRIC_ADDRESS_NAVIGATION_MOCK_H

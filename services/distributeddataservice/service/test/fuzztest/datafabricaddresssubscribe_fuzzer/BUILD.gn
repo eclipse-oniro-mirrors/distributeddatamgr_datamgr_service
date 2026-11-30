@@ -38,8 +38,10 @@ ohos_fuzztest("DataFabricAddressSubscribeFuzzTest") {
   ]
 
   sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_callback_proxy.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_stub.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
     "${data_service_path}/service/test/fuzztest/common/datafabricaddresscommon_fuzzer/datafabricaddresscommon_fuzzer.cpp",
     "datafabricaddresssubscribe_fuzzer.cpp",
   ]
@@ -57,7 +59,6 @@ ohos_fuzztest("DataFabricAddressSubscribeFuzzTest") {
     "ipc:ipc_core",
     "ipc:ipc_single",
     "kv_store:datamgr_common",
-    "preferences:native_preferences",
   ]
 }
 
