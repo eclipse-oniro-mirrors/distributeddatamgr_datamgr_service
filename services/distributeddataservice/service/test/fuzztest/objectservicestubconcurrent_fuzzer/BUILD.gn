@@ -109,6 +109,7 @@ ohos_fuzztest("ObjectServiceStubConcurrentFuzzTest") {
     "kv_store:distributeddata_inner",
     "kv_store:distributeddata_mgr",
     "kv_store:distributeddb",
+    "samgr:samgr_proxy"
   ]
 }
 

@@ -106,6 +106,7 @@ ohos_fuzztest("ObjectServiceStubFuzzTest") {
     "kv_store:distributeddata_inner",
     "kv_store:distributeddata_mgr",
     "kv_store:distributeddb",
+    "samgr:samgr_proxy"
   ]
 
   if (dm_part_is_enabled && datamgr_service_distributed) {
