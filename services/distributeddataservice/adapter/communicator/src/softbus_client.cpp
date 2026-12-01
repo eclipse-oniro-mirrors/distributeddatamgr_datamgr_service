@@ -36,15 +36,16 @@ SoftBusClient::SoftBusClient(const PipeInfo& pipeInfo, const DeviceId& deviceId,
 
 SoftBusClient::~SoftBusClient()
 {
-    ZLOGI("Shutdown socket:%{public}d, deviceId:%{public}s", socket_, Anonymous::Change(device_.deviceId).c_str());
-    if (socket_ > 0) {
-        Shutdown(socket_);
+    ZLOGI("Shutdown socket:%{public}d, deviceId:%{public}s", socket_.load(),
+        Anonymous::Change(device_.deviceId).c_str());
+    if (socket_.load() > 0) {
+        Shutdown(socket_.load());
     }
 }
 
 bool SoftBusClient::operator==(int32_t socket) const
 {
-    return socket_ == socket;
+    return socket_.load() == socket;
 }
 
 bool SoftBusClient::operator==(const std::string &deviceId) const
@@ -54,8 +55,8 @@ bool SoftBusClient::operator==(const std::string &deviceId) const
 
 uint32_t SoftBusClient::GetMtuBuffer() const
 {
-    ZLOGD("get mtu size socket:%{public}d mtu:%{public}d", socket_, mtu_);
-    return mtu_;
+    ZLOGD("get mtu size socket:%{public}d mtu:%{public}d", socket_.load(), mtu_.load());
+    return mtu_.load();
 }
 
 uint32_t SoftBusClient::GetTimeout() const
@@ -70,11 +71,11 @@ Status SoftBusClient::SendData(const DataInfo &dataInfo)
     if (result != Status::SUCCESS) {
         return result;
     }
-    ZLOGD("send data socket:%{public}d, data size:%{public}u.", socket_, dataInfo.length);
-    int32_t ret = SendBytes(socket_, dataInfo.data, dataInfo.length);
+    ZLOGD("send data socket:%{public}d, data size:%{public}u.", socket_.load(), dataInfo.length);
+    int32_t ret = SendBytes(socket_.load(), dataInfo.data, dataInfo.length);
     if (ret != SOFTBUS_OK) {
         expireTime_ = std::chrono::steady_clock::now();
-        ZLOGE("send data to socket%{public}d failed, ret:%{public}d.", socket_, ret);
+        ZLOGE("send data to socket%{public}d failed, ret:%{public}d.", socket_.load(), ret);
         softBusError_ = ret;
         return Status::ERROR;
     }
@@ -167,13 +168,13 @@ int32_t SoftBusClient::CreateSocket(const SessionAccessInfo &accessInfo) const
 
 Status SoftBusClient::CheckStatus()
 {
-    if (bindState_ == 0) {
+    if (bindState_.load() == 0) {
         return Status::SUCCESS;
     }
     if (isOpening_.load()) {
         return Status::RATE_LIMIT;
     }
-    if (bindState_ == 0) {
+    if (bindState_.load() == 0) {
         return Status::SUCCESS;
     }
     return Status::ERROR;
@@ -196,13 +197,12 @@ int32_t SoftBusClient::Open(int32_t socket, uint32_t type, const ISocketListener
     uint32_t mtu = 0;
     std::tie(status, mtu) = GetMtu(socket);
     if (status != SOFTBUS_OK) {
-        ZLOGE("GetMtu failed, session:%{public}s, socket:%{public}d, status:%{public}d", pipe_.pipeId.c_str(), socket_,
-            status);
+        ZLOGE("GetMtu failed, session:%{public}s, socket:%{public}d, status:%{public}d",
+            pipe_.pipeId.c_str(), socket_.load(), status);
         Shutdown(socket);
         return status;
     }
     UpdateBindInfo(socket, mtu, status, async);
-    expireTime_ = CalcExpireTime();
     ZLOGI("Bind success, device:%{public}s, networkId:%{public}s, session:%{public}s, socketId:%{public}d",
         Anonymous::Change(device_.deviceId).c_str(), Anonymous::Change(networkId).c_str(),
         pipe_.pipeId.c_str(), socket);
@@ -218,7 +218,7 @@ SoftBusClient::Time SoftBusClient::GetExpireTime() const
 
 int32_t SoftBusClient::GetSocket() const
 {
-    return socket_;
+    return socket_.load();
 }
 
 void SoftBusClient::UpdateBindInfo(int32_t socket, uint32_t mtu, int32_t status, bool async)
@@ -228,10 +228,12 @@ void SoftBusClient::UpdateBindInfo(int32_t socket, uint32_t mtu, int32_t status,
         socket_ = socket;
         mtu_ = mtu;
         bindState_ = status;
+        expireTime_ = CalcExpireTime();
     } else {
         socket_ = socket;
         mtu_ = mtu;
         bindState_ = status;
+        expireTime_ = CalcExpireTime();
     }
 }
 
