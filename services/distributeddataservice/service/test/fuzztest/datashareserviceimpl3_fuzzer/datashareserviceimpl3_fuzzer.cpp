@@ -13,9 +13,9 @@
  * limitations under the License.
  */
 
-#include <fuzzer/FuzzedDataProvider.h>
-
 #include "datashareserviceimpl3_fuzzer.h"
+
+#include <fuzzer/FuzzedDataProvider.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -29,11 +29,15 @@ using namespace OHOS::DataShare;
 namespace OHOS {
 // Semantic proxy URI pool: datashareproxy:// scheme is the only legal scheme of
 // proxy data, and uris with/without query parameters drive the query-parameter
-// parsing branches of proxy data strategies.
+// parsing branches of proxy data strategies. The settings bundle entry drives
+// the BMS-hit path of the proxy strategies for a bundle installed on the
+// device, the user parameter keeps visitedUserId valid for a native caller.
 constexpr const char *PROXY_URI_POOL[] = {
     "datashareproxy://com.example.provider/dataKey",
     "datashareproxy://com.ohos.settingsdata/setting",
     "datashareproxy://com.example.provider/store/table",
+    "datashareproxy://com.ohos.settingsdata/setting?user=100",
+    "datashareproxy://com.example.provider/store/table?appIndex=2&accountId=100",
 };
 constexpr size_t PROXY_URI_POOL_SIZE = sizeof(PROXY_URI_POOL) / sizeof(PROXY_URI_POOL[0]);
 
