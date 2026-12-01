@@ -76,6 +76,7 @@ public:
     static void SetUpTestCase(void)
     {
         GrantPermissionNative();
+        nativeTokenId_ = IPCSkeleton::GetSelfTokenID();
         DistributedData::Bootstrap::GetInstance().LoadComponents();
         DistributedData::Bootstrap::GetInstance().LoadDirectory();
         DistributedData::Bootstrap::GetInstance().LoadCheckers();
@@ -104,6 +105,7 @@ public:
     static constexpr const char *APP_ID = "appId";
     static constexpr uint32_t userId = 100;
     static constexpr int instIndex = 0;
+    static inline uint64_t nativeTokenId_ = 0;
 };
 
 class TokenGuard {
@@ -1013,6 +1015,7 @@ HWTEST_F(UdmfServiceImplTest, GetData004, TestSize.Level1)
  */
 HWTEST_F(UdmfServiceImplTest, RetrieveData002, TestSize.Level1)
 {
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
     QueryOption query;
     query.tokenId = IPCSkeleton::GetSelfTokenID();
 
@@ -1043,6 +1046,7 @@ HWTEST_F(UdmfServiceImplTest, RetrieveData002, TestSize.Level1)
  */
 HWTEST_F(UdmfServiceImplTest, RetrieveData003, TestSize.Level1)
 {
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
     QueryOption query;
     query.tokenId = IPCSkeleton::GetSelfTokenID();
 
@@ -1074,9 +1078,10 @@ HWTEST_F(UdmfServiceImplTest, RetrieveData003, TestSize.Level1)
  */
 HWTEST_F(UdmfServiceImplTest, SaveData005, TestSize.Level1)
 {
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
     CustomOption option;
     option.intention = UD_INTENTION_DRAG;
-    option.tokenId = Security::AccessToken::AccessTokenKit::GetHapTokenID(100, HAP_BUNDLE_NAME, 0);
+    option.tokenId = static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID());
     
     std::string key = "";
     UnifiedData unifiedData;
@@ -1513,6 +1518,7 @@ HWTEST_F(UdmfServiceImplTest, ReadCheckUri001, TestSize.Level1)
  */
 HWTEST_F(UdmfServiceImplTest, FillDelayUnifiedData001, TestSize.Level1)
 {
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
     UdmfServiceImpl service;
     UnifiedKey key("udmf://drag/com.test.demo/ascdca");
     UnifiedData unifiedData;
@@ -1559,9 +1565,9 @@ HWTEST_F(UdmfServiceImplTest, UpdateDelayData001, TestSize.Level1)
 HWTEST_F(UdmfServiceImplTest, UpdateDelayData002, TestSize.Level1)
 {
     UdmfServiceImpl service;
-    auto ownerTokenId = AccessTokenKit::GetHapTokenID(userId, HAP_BUNDLE_NAME, instIndex);
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
+    auto ownerTokenId = IPCSkeleton::GetSelfTokenID();
     auto callerTokenId = AccessTokenKit::GetHapTokenID(userId, HAP_BUNDLE_NAME1, instIndex);
-    TokenGuard tokenGuard(ownerTokenId);
 
     UnifiedData storedData;
     storedData.AddRecord(std::make_shared<PlainText>());
@@ -1656,6 +1662,7 @@ HWTEST_F(UdmfServiceImplTest, HandleRemoteDelayData001, TestSize.Level1)
 HWTEST_F(UdmfServiceImplTest, OnAppUninstall001, TestSize.Level1)
 {
     LifeCycleManager::GetInstance().udKeys_.Clear();
+    TokenGuard tokenGuard(UdmfServiceImplTest::nativeTokenId_);
     auto tokenId = IPCSkeleton::GetSelfTokenID();
     CustomOption option {UD_INTENTION_DRAG, tokenId};
 
