@@ -18,7 +18,7 @@
 
 namespace OHOS::Test {
 // Fault-injection switches for the HUKS SDK functions used by CryptoManager.
-// The mock interposes the real libhuks_ndk symbols at link time and forwards
+// The mock interposes the real HUKS library symbols at link time and forwards
 // every call to the real implementation unless the matching switch is armed,
 // so the failure branches of HksInitParamSet / HksAddParams / HksBuildParamSet
 // and the unexpected-error branch of PrepareRootKey can be covered in UT.
