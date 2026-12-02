@@ -28,7 +28,7 @@ std::atomic<bool> g_buildParamSetFail{ false };
 std::atomic<bool> g_keyExistFail{ false };
 
 using HksInitParamSetFn = int32_t (*)(struct HksParamSet **);
-using HksAddParamsFn = int32_t (*)(struct HksParamSet *, const struct HksParam *, uint16_t);
+using HksAddParamsFn = int32_t (*)(struct HksParamSet *, const struct HksParam *, uint32_t);
 using HksBuildParamSetFn = int32_t (*)(struct HksParamSet **);
 using HksKeyExistFn = int32_t (*)(const struct HksBlob *, const struct HksParamSet *);
 } // namespace
@@ -75,7 +75,7 @@ extern "C" int32_t HksInitParamSet(struct HksParamSet **paramSet)
     return real != nullptr ? real(paramSet) : HKS_FAILURE;
 }
 
-extern "C" int32_t HksAddParams(struct HksParamSet *paramSet, const struct HksParam *params, uint16_t paramCnt)
+extern "C" int32_t HksAddParams(struct HksParamSet *paramSet, const struct HksParam *params, uint32_t paramCnt)
 {
     if (g_addParamsFail.load()) {
         return HKS_FAILURE;
