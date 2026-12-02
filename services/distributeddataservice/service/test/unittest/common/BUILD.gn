@@ -23,7 +23,10 @@ module_output_path = "datamgr_service/datamgr_service/service/common"
 
 ohos_unittest("CryptoManagerTest") {
   module_out_path = module_output_path
-  sources = [ "crypto_manager_test.cpp" ]
+  sources = [
+    "crypto_huks_mock.cpp",
+    "crypto_manager_test.cpp",
+  ]
 
   configs = [ "//foundation/distributeddatamgr/datamgr_service/services/distributeddataservice/service/test:module_private_config" ]
 

@@ -21,6 +21,7 @@
 
 #include "access_token.h"
 #include "accesstoken_kit.h"
+#include "crypto_huks_mock.h"
 #include "hks_api.h"
 #include "hks_param.h"
 #include "metadata/meta_data_manager.h"
@@ -117,6 +118,8 @@ void CryptoManagerTest::TearDownTestCase(void)
 
 void CryptoManagerTest::TearDown()
 {
+    // Fault switches must never leak into the next test case.
+    CryptoHksMock::ResetAll();
     for (const auto& key : savedKeys_) {
         MetaDataManager::GetInstance().DelMeta(key, false);
     }
@@ -698,6 +701,174 @@ HWTEST_F(CryptoManagerTest, SecretKeyMeta_IsMigrated_UnmarshalTolerant, TestSize
     SecretKeyMetaData decoded;
     ASSERT_TRUE(decoded.Unmarshal(node));
     EXPECT_TRUE(decoded.isMigrated);
+}
+
+/**
+ * @tc.name: Decrypt_PrepareRootKeyFail_ReturnsEmpty
+ * @tc.desc: PrepareRootKey reports an unexpected error (HksKeyExist fails with a non "not exist"
+ *           error), so DecryptWithLevel bails out before decrypting and Decrypt returns empty
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, Decrypt_PrepareRootKeyFail_ReturnsEmpty, TestSize.Level0)
+{
+    CryptoHksMock::SetKeyExistFail(true);
+    CryptoManager::CryptoParams decryptParams = { .area = CryptoManager::Area::EL2, .userId = TEST_USERID };
+    auto decryptKey = CryptoManager::GetInstance().Decrypt({ 1, 2, 3 }, decryptParams);
+    // CE level and its legacy level coincide, so no retry happens after the failure
+    EXPECT_TRUE(decryptKey.empty());
+}
+
+/**
+ * @tc.name: Decrypt_InitParamSetFail_ReturnsEmpty
+ * @tc.desc: HksInitParamSet failure makes DecryptWithLevel return empty before building params
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, Decrypt_InitParamSetFail_ReturnsEmpty, TestSize.Level0)
+{
+    CryptoHksMock::SetInitParamSetFail(true);
+    CryptoManager::CryptoParams decryptParams = { .area = CryptoManager::Area::EL1, .userId = TEST_USERID };
+    auto decryptKey = CryptoManager::GetInstance().Decrypt({ 1, 2, 3 }, decryptParams);
+    // DE level skips root key preparation, so the failure is reached right after it
+    EXPECT_TRUE(decryptKey.empty());
+}
+
+/**
+ * @tc.name: Decrypt_AddHksParamsFail_ReturnsEmpty
+ * @tc.desc: HksAddParams failure makes AddHksParams return false and DecryptWithLevel return empty
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, Decrypt_AddHksParamsFail_ReturnsEmpty, TestSize.Level0)
+{
+    CryptoHksMock::SetAddParamsFail(true);
+    CryptoManager::CryptoParams decryptParams = { .area = CryptoManager::Area::EL1, .userId = TEST_USERID };
+    auto decryptKey = CryptoManager::GetInstance().Decrypt({ 1, 2, 3 }, decryptParams);
+    EXPECT_TRUE(decryptKey.empty());
+}
+
+/**
+ * @tc.name: Decrypt_BuildParamSetFail_ReturnsEmpty
+ * @tc.desc: HksBuildParamSet failure makes DecryptWithLevel free the params and return empty
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, Decrypt_BuildParamSetFail_ReturnsEmpty, TestSize.Level0)
+{
+    CryptoHksMock::SetBuildParamSetFail(true);
+    CryptoManager::CryptoParams decryptParams = { .area = CryptoManager::Area::EL1, .userId = TEST_USERID };
+    auto decryptKey = CryptoManager::GetInstance().Decrypt({ 1, 2, 3 }, decryptParams);
+    EXPECT_TRUE(decryptKey.empty());
+}
+
+/**
+ * @tc.name: UpdateSecretMeta_LegacyNegativeArea_RencryptsCurrentLevel
+ * @tc.desc: metadata with a non-empty nonce but an invalid area (< 0) skips the early return
+ *           and is re-encrypted at the level carried by StoreMetaData
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, UpdateSecretMeta_LegacyNegativeArea_RencryptsCurrentLevel, TestSize.Level0)
+{
+    StoreMetaData metaData;
+    metaData.bundleName = TEST_BUNDLE_NAME;
+    metaData.storeId = std::string(TEST_STORE_NAME) + "_neg_area";
+    metaData.user = TEST_USERID;
+    metaData.area = CryptoManager::Area::EL3;
+    auto metaKey = metaData.GetSecretKey();
+
+    SecretKeyMetaData secretKey;
+    secretKey.sKey = Random(KEY_LENGTH); // stale ciphertext, never equals a fresh one
+    secretKey.nonce = nonce;             // non-empty nonce
+    secretKey.area = INVALID_AREA;       // invalid area forces the update path
+    auto staleKey = secretKey.sKey;
+
+    MetaDataSaver saver(true);
+    CryptoManager::GetInstance().UpdateSecretMeta(randomKey, metaData, metaKey, secretKey, saver);
+
+    EXPECT_EQ(saver.Size(), 1u);
+    EXPECT_EQ(secretKey.area, CryptoManager::Area::EL3);
+    EXPECT_FALSE(secretKey.sKey.empty());
+    EXPECT_NE(secretKey.sKey, staleKey);
+    EXPECT_TRUE(secretKey.isMigrated);
+    savedKeys_.push_back(metaKey);
+}
+
+/**
+ * @tc.name: UpdateSecretMeta_MigrateEqualCiphertext_OnlyFlagSaved
+ * @tc.desc: clone-style staging key already encrypted at the current level only lacks the flag;
+ *           re-encryption with the stored nonce reproduces the same ciphertext, so the update
+ *           is idempotent and only isMigrated is persisted once
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, UpdateSecretMeta_MigrateEqualCiphertext_OnlyFlagSaved, TestSize.Level0)
+{
+    CryptoManager::CryptoParams encryptParams = { .area = CryptoManager::Area::EL5, .userId = TEST_USERID };
+    auto currentKey = CryptoManager::GetInstance().Encrypt(randomKey, encryptParams);
+    ASSERT_FALSE(currentKey.empty());
+    ASSERT_FALSE(encryptParams.nonce.empty());
+
+    SecretKeyMetaData secretKey;
+    secretKey.sKey = currentKey;
+    secretKey.nonce = encryptParams.nonce;
+    secretKey.area = CryptoManager::Area::EL5;
+    secretKey.isMigrated = false;
+
+    StoreMetaData metaData;
+    metaData.bundleName = TEST_BUNDLE_NAME;
+    metaData.storeId = std::string(TEST_STORE_NAME) + "_equal_flag";
+    metaData.user = TEST_USERID;
+    metaData.area = CryptoManager::Area::EL5;
+    auto metaKey = metaData.GetSecretKey();
+
+    MetaDataSaver saver(true);
+    CryptoManager::GetInstance().UpdateSecretMeta(randomKey, metaData, metaKey, secretKey, saver);
+
+    EXPECT_EQ(saver.Size(), 1u);
+    EXPECT_TRUE(secretKey.isMigrated);
+    // sKey and nonce stay untouched: the ciphertext is reproduced byte by byte
+    EXPECT_EQ(secretKey.sKey, currentKey);
+    EXPECT_EQ(secretKey.nonce, encryptParams.nonce);
+    savedKeys_.push_back(metaKey);
+}
+
+/**
+ * @tc.name: UpdateSecretMeta_MigrateEmptyNonce_RencryptsCurrentLevel
+ * @tc.desc: legacy EL5 metadata without a nonce goes through the full migration path:
+ *           a fresh nonce is generated and the key is re-encrypted at the current level
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(CryptoManagerTest, UpdateSecretMeta_MigrateEmptyNonce_RencryptsCurrentLevel, TestSize.Level0)
+{
+    CryptoManager::CryptoParams legacyEncryptParams = { .area = CryptoManager::Area::EL4, .userId = TEST_USERID };
+    auto legacyKey = CryptoManager::GetInstance().Encrypt(randomKey, legacyEncryptParams);
+    ASSERT_FALSE(legacyKey.empty());
+
+    SecretKeyMetaData secretKey;
+    secretKey.sKey = legacyKey;
+    secretKey.nonce = {};
+    secretKey.area = CryptoManager::Area::EL5;
+    secretKey.isMigrated = false;
+
+    StoreMetaData metaData;
+    metaData.bundleName = TEST_BUNDLE_NAME;
+    metaData.storeId = std::string(TEST_STORE_NAME) + "_empty_nonce";
+    metaData.user = TEST_USERID;
+    metaData.area = CryptoManager::Area::EL5;
+    auto metaKey = metaData.GetSecretKey();
+
+    MetaDataSaver saver(true);
+    CryptoManager::GetInstance().UpdateSecretMeta(randomKey, metaData, metaKey, secretKey, saver);
+
+    EXPECT_EQ(saver.Size(), 1u);
+    EXPECT_TRUE(secretKey.isMigrated);
+    EXPECT_FALSE(secretKey.nonce.empty());
+    EXPECT_EQ(secretKey.area, CryptoManager::Area::EL5);
+    EXPECT_NE(secretKey.sKey, legacyKey);
+    savedKeys_.push_back(metaKey);
 }
 
 } // namespace OHOS::Test
