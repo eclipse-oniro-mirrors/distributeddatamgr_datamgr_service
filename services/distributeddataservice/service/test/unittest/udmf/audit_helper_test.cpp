@@ -25,7 +25,6 @@
 #include "audit_helper.h"
 #include "folder.h"
 #include "log_print.h"
-#include "pixel_map.h"
 #include "plain_text.h"
 #include "text.h"
 #include "unified_meta.h"
@@ -400,21 +399,23 @@ HWTEST_F(AuditHelperTest, ConvertWantToJson002, TestSize.Level1)
 }
 
 /**
-* @tc.name: ConvertPixelMapToJson001
-* @tc.desc: Test ConvertPixelMapToJson with nullptr
-* @tc.type: FUNC
-* @tc.author: agent
-*/
-HWTEST_F(AuditHelperTest, ConvertPixelMapToJson001, TestSize.Level1)
+ * @tc.name: ConvertValueToJson_PixelMapPlaceholder
+ * @tc.desc: Test ConvertValueToJson returns a placeholder without touching the pixelmap
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ConvertValueToJson_PixelMapPlaceholder, TestSize.Level1)
 {
-    ZLOGI("ConvertPixelMapToJson001 begin.");
+    ZLOGI("ConvertValueToJson_PixelMapPlaceholder begin.");
 
     std::shared_ptr<OHOS::Media::PixelMap> pixelMap = nullptr;
+    ValueType value = pixelMap;
 
-    auto json = AuditHelper::ConvertPixelMapToJson(pixelMap);
-    EXPECT_TRUE(json.is_null() || json.is_object());
+    auto json = AuditHelper::ConvertValueToJson(value);
+    EXPECT_TRUE(json.is_string());
+    EXPECT_EQ(json.get<std::string>(), std::string("[PixelMap]"));
 
-    ZLOGI("ConvertPixelMapToJson001 end.");
+    ZLOGI("ConvertValueToJson_PixelMapPlaceholder end.");
 }
 
 /**

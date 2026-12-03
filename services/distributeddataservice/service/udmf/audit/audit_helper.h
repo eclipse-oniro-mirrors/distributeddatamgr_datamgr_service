@@ -23,7 +23,6 @@
 #include <nlohmann/json.hpp>
 
 #include "i_audit_helper.h"
-#include "pixelmap_loader.h"
 #include "unified_record.h"
 
 namespace OHOS {
@@ -43,7 +42,6 @@ private:
     static nlohmann::json ConvertValueToJson(const ValueType &value);
     static nlohmann::json ConvertValueToJson(const ValueType &value, size_t maxValueSize);
     static nlohmann::json ConvertWantToJson(std::shared_ptr<OHOS::AAFwk::Want> want);
-    static nlohmann::json ConvertPixelMapToJson(std::shared_ptr<OHOS::Media::PixelMap> pixelMap);
     static nlohmann::json ConvertObjectToJson(std::shared_ptr<Object> object);
     static nlohmann::json ConvertEntriesToJson(const std::map<std::string, ValueType> &entries);
     static nlohmann::json ConvertRecordToJson(std::shared_ptr<UnifiedRecord> record);
