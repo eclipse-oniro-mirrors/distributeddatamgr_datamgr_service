@@ -27,6 +27,7 @@
 
 #include "gtest/gtest.h"
 #include "iremote_stub.h"
+#include "udmf_fuse_backend_loader.h"
 #include "udmf_fuse_controller.h"
 #include "udmf_fuse_lowlevel_mock.h"
 #include "udmf_fuse_mount_adapter_mock.h"
@@ -205,12 +206,18 @@ public:
     {
         UdmfFuseMountAdapterMock::Reset();
         UdmfFuseMountAdapterMock::mountStatus = 0;
-        manager_.SetExecutor(nullptr);
         provider_ = new TddProvider();
+        backend_ = UdmfFuseBackendLoader::Load();
+        ASSERT_NE(backend_, nullptr);
+        manager_.SetExecutor(nullptr);
     }
 
     void TearDown() override
     {
+        if (backend_ == nullptr) {
+            backend_ = UdmfFuseBackendLoader::Load();
+        }
+        ASSERT_NE(backend_, nullptr);
         provider_->pendingCallback = nullptr;
         UdmfFuseMountAdapterMock::unmountStatus = 0;
         for (const auto &id : ownedSessions_) {
@@ -270,6 +277,7 @@ protected:
         return alias == 0 ? 0 : Lookup(alias, info.root.name.c_str());
     }
 
+    std::shared_ptr<const UdmfFuseBackend> backend_;
     FuseLowlevelMock mock_;
     UdmfFuseSessionManager &manager_ = UdmfFuseSessionManager::GetInstance();
     sptr<TddProvider> provider_;
@@ -1750,6 +1758,34 @@ HWTEST_F(UdmfFuseTddTest, Remove_ThenNewDrag_ReadFreshData, TestSize.Level0)
 }
 
 /**
+ * @tc.name: UnloadIfIdle_PendingSessionAndCallerReference_ReloadForNextDrag
+ * @tc.desc: Verify a pending drag and a caller reference each keep the library loaded.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseTddTest, UnloadIfIdle_PendingSessionAndCallerReference_ReloadForNextDrag, TestSize.Level0)
+{
+    ASSERT_EQ(Register(MakeFile()), 0);
+    backend_.reset();
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_ = UdmfFuseBackendLoader::GetLoaded();
+    ASSERT_NE(backend_, nullptr);
+    manager_.Remove("tdd-session");
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_.reset();
+    EXPECT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+    EXPECT_EQ(UdmfFuseBackendLoader::GetLoaded(), nullptr);
+
+    backend_ = UdmfFuseBackendLoader::Load();
+    ASSERT_NE(backend_, nullptr);
+    ASSERT_EQ(ActivateFile(), 0);
+    auto request = mock_.MakeRequest(TARGET_UID);
+    mock_.operations.read(request.Handle(), RootInode(), 1, 0, nullptr);
+    EXPECT_EQ(request.error, 0);
+    EXPECT_EQ(request.bytes, (std::vector<uint8_t>{ 0 }));
+}
+
+/**
  * @tc.name: Unmount_Failure_RetryThroughLaterCleanup
  * @tc.desc: Verify a failed unmount can be retried without mounting a duplicate controller.
  * @tc.type: FUNC
@@ -1761,6 +1797,10 @@ HWTEST_F(UdmfFuseTddTest, Unmount_Failure_RetryThroughLaterCleanup, TestSize.Lev
     UdmfFuseMountAdapterMock::unmountStatus = -EIO;
     manager_.Remove("tdd-session");
     EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
+    backend_.reset();
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_ = UdmfFuseBackendLoader::GetLoaded();
+    ASSERT_NE(backend_, nullptr);
     UdmfFuseMountAdapterMock::unmountStatus = 0;
     ASSERT_EQ(Register(MakeFile(), "unmount-retry"), 0);
     manager_.Remove("unmount-retry");

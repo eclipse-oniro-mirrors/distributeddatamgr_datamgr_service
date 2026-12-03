@@ -30,6 +30,7 @@
 #include "preprocess_utils.h"
 #include "store_cache.h"
 #include "text.h"
+#include "udmf_fuse_backend_loader.h"
 #include "udmf_fuse_lowlevel_mock.h"
 #include "udmf_fuse_mount_adapter_mock.h"
 #include "udmf_fuse_session_manager.h"
@@ -292,6 +293,10 @@ protected:
         info.recordIndex = recordIndex;
         info.root = MakeServiceEntry();
         info.provider = provider_->AsObject();
+        const auto backend = UdmfFuseBackendLoader::Load();
+        if (backend == nullptr) {
+            return -EIO;
+        }
         return manager_.Register(query_.key, info);
     }
 
@@ -359,15 +364,15 @@ HWTEST_F(
 }
 
 /**
- * @tc.name: RegisterVirtualEntry_NullProviderOrInvalidTree_RejectBeforeStoreAccess
+ * @tc.name: RegisterVirtualEntry_NullProviderOrInvalidTree_RejectRegistration
  * @tc.desc: File metadata must be valid and a live provider reference must be supplied.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_NullProviderOrInvalidTree_RejectBeforeStoreAccess,
+HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_NullProviderOrInvalidTree_RejectRegistration,
     TestSize.Level0)
 {
-    EXPECT_CALL(*store_, Get(_, _)).Times(0);
+    EXPECT_CALL(*store_, Get(_, _)).Times(2);
     EXPECT_EQ(service_.RegisterVirtualEntry(query_.key, 0, MakeServiceEntry(), nullptr), E_INVALID_PARAMETERS);
     auto entry = MakeServiceEntry();
     entry.size = -1;

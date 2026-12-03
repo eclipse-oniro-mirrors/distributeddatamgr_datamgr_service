@@ -46,15 +46,13 @@ ohos_source_set("udmf_server") {
     "delay_data/delay_data_acquire_container.cpp",
     "delay_data/delay_data_prepare_container.cpp",
     "delay_data/synced_device_container.cpp",
-    "fuse/udmf_fuse_mount_adapter.cpp",
-    "fuse/udmf_fuse_controller.cpp",
-    "fuse/udmf_fuse_session_manager.cpp",
+    "fuse/udmf_fuse_backend_linker.cpp",
+    "fuse/udmf_fuse_backend_loader.cpp",
     "lifecycle/drag_lifecycle_policy.cpp",
     "lifecycle/lifecycle_manager.cpp",
     "lifecycle/lifecycle_policy.cpp",
     "permission/checker_manager.cpp",
     "permission/data_checker.cpp",
-    "permission/drag_proxy_authorization.cpp",
     "permission/permission_policy_utils.cpp",
     "permission/uri_permission_manager.cpp",
     "preprocess/data_handler.cpp",
@@ -106,9 +104,7 @@ ohos_source_set("udmf_server") {
     "json:nlohmann_json_static",
     "kv_store:datamgr_common",
     "kv_store:distributeddb",
-    "libfuse:libfuse",
     "samgr:samgr_proxy",
-    "storage_service:storage_manager_sa_proxy",
     "udmf:udmf_core",
     "udmf:utd_client",
     "udmf:virtual_entry_provider_proxy",
@@ -139,5 +135,57 @@ ohos_source_set("udmf_server") {
   ]
   subsystem_name = "distributeddatamgr"
 
+  part_name = "datamgr_service"
+}
+
+# Installed with the service and resolved only when virtual file drag is used.
+ohos_shared_library("udmf_fuse_backend") {
+  branch_protector_ret = "pac_ret"
+  sanitize = {
+    ubsan = true
+    boundary_sanitize = true
+    cfi = true
+    cfi_cross_dso = true
+    debug = false
+  }
+
+  sources = [
+    "fuse/udmf_fuse_backend.cpp",
+    "fuse/udmf_fuse_controller.cpp",
+    "fuse/udmf_fuse_mount_adapter.cpp",
+    "fuse/udmf_fuse_session_manager.cpp",
+    "permission/drag_proxy_authorization.cpp",
+  ]
+
+  configs = [ ":module_public_config" ]
+  cflags = [
+    "-D_LIBCPP_HAS_COND_CLOCKWAIT",
+    "-Werror",
+    "-Werror=vla",
+    "-Oz",
+    "-fdata-sections",
+    "-ffunction-sections",
+  ]
+  cflags_cc = [ "-fvisibility=hidden" ]
+  ldflags = [ "-Wl,--gc-sections" ]
+
+  deps = [ "${data_service_path}/framework:distributeddatasvcfwk" ]
+  external_deps = [
+    "access_token:libaccesstoken_sdk",
+    "bundle_framework:appexecfwk_base",
+    "bundle_framework:appexecfwk_core",
+    "c_utils:utils",
+    "hilog:libhilog",
+    "ipc:ipc_core",
+    "kv_store:datamgr_common",
+    "libfuse:libfuse",
+    "samgr:samgr_proxy",
+    "storage_service:storage_manager_sa_proxy",
+    "udmf:udmf_core",
+    "udmf:virtual_entry_provider_proxy",
+  ]
+
+  install_enable = true
+  subsystem_name = "distributeddatamgr"
   part_name = "datamgr_service"
 }

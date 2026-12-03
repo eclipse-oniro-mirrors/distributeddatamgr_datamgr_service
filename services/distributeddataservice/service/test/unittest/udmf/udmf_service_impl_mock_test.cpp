@@ -43,6 +43,7 @@
 #include "text.h"
 #include "token_setproc.h"
 #include "udmf_auth_store_mock.h"
+#include "udmf_fuse_backend_loader.h"
 #include "udmf_fuse_controller.h"
 #include "udmf_fuse_session_manager.h"
 #include "udmf_service_impl.h"
@@ -200,6 +201,7 @@ class UdmfServiceImplMockTest : public testing::Test {
 public:
     void SetUp();
     void TearDown();
+    std::shared_ptr<const UdmfFuseBackend> backend_;
     static void SetUpTestCase(void)
     {
     }
@@ -214,6 +216,8 @@ void UdmfServiceImplMockTest::SetUp()
     BMetaDataManager::metaDataManager = metaDataManagerMock;
     metaDataMock = std::make_shared<MetaDataMock<StoreMetaData>>();
     BMetaData<StoreMetaData>::metaDataManager = metaDataMock;
+    backend_ = UdmfFuseBackendLoader::Load();
+    ASSERT_NE(backend_, nullptr);
 }
 
 void UdmfServiceImplMockTest::TearDown()
@@ -1053,6 +1057,32 @@ HWTEST_F(UdmfServiceImplMockTest, ProviderRead_CallbackMissing_ReturnTimeout, Te
                   UdmfFuseController::ProviderReadRequest{ "timeout-session", "timeout-file", 0, 1 }, deadline, bytes),
         -ETIMEDOUT);
     EXPECT_TRUE(bytes.empty());
+}
+
+/**
+ * @tc.name: UnloadIfIdle_LateReadCallback_KeepBackendUntilCallbackReturns
+ * @tc.desc: Verify a callback can complete safely after the controller is destroyed.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfServiceImplMockTest, UnloadIfIdle_LateReadCallback_KeepBackendUntilCallbackReturns, TestSize.Level0)
+{
+    sptr<FuseReadProvider> provider = new FuseReadProvider({ 1 });
+    provider->holdCallbacks_ = true;
+    {
+        UdmfFuseController controller(100);
+        UdmfFuseController::ProviderReadRequest request{ "timeout-session", "timeout-file", 0, 1 };
+        std::vector<uint8_t> bytes;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+        ASSERT_EQ(controller.ProviderRead(provider->AsObject(), request, deadline, bytes), -ETIMEDOUT);
+    }
+    backend_.reset();
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    EXPECT_TRUE(provider->CompleteNextRead());
+    EXPECT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+    EXPECT_EQ(UdmfFuseBackendLoader::GetLoaded(), nullptr);
+    backend_ = UdmfFuseBackendLoader::Load();
+    EXPECT_NE(backend_, nullptr);
 }
 
 /**

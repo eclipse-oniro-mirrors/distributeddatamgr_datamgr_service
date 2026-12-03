@@ -31,6 +31,7 @@ namespace OHOS {
 namespace UDMF {
 class AuthEventBuilder;
 class AuthDegradationPolicy;
+struct UdmfFuseBackend;
 /*
  * UDMF server implementation
  */
@@ -85,6 +86,7 @@ private:
         uint32_t recordIndex = 0;
         int32_t userId = -1;
         const char *caller = nullptr;
+        const UdmfFuseBackend &backend;
     };
 
     bool IsNeedMetaSync(const DistributedData::StoreMetaData &meta, const std::vector<std::string> &uuids);
@@ -99,7 +101,6 @@ private:
         UnifiedData &unifiedData, VirtualDataResult &result);
     int32_t ActivateVirtualData(
         const QueryOption &query, const UnifiedData &data, const VirtualActivationContext &context, std::string &uri);
-    static void RemoveVirtualSessions(const std::vector<std::string> &sessionKeys);
     int32_t QueryDataCommon(const QueryOption &query, std::vector<UnifiedData> &dataSet, std::shared_ptr<Store> &store);
     int32_t ProcessUri(const QueryOption &query, UnifiedData &unifiedData);
     bool IsPermissionInCache(const QueryOption &query);

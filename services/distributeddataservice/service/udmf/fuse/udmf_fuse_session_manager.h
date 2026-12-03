@@ -25,6 +25,7 @@
 
 #include "executor_pool.h"
 #include "iremote_object.h"
+#include "udmf_fuse_backend.h"
 #include "virtual_entry.h"
 
 namespace OHOS::UDMF {
@@ -62,11 +63,15 @@ public:
 
     static UdmfFuseSessionManager &GetInstance();
     void SetExecutor(const std::shared_ptr<ExecutorPool> &executor);
+    bool IsIdle() const;
 
     // Register is called while the drag is being prepared. It must not mount
     // FUSE; cancelled drags consequently allocate no kernel resources.
     int32_t Register(const std::string &sessionId, const SessionInfo &session);
+    int32_t Register(const std::string &sessionId, const UdmfFuseSessionMetadata &metadata,
+        const VirtualEntry &entry, const sptr<IRemoteObject> &provider);
     bool Get(const std::string &sessionId, SessionInfo &session) const;
+    bool GetMetadata(const std::string &sessionId, UdmfFuseSessionMetadata &metadata) const;
     int32_t Activate(
         const std::string &sessionId, uint32_t targetTokenId, int32_t targetUid, int32_t targetGid, std::string &uri);
     int32_t AcquireOpen(const std::string &sessionId, int32_t callingUid);
@@ -79,6 +84,7 @@ public:
 
 private:
     UdmfFuseSessionManager() = default;
+    int32_t RegisterValidated(const std::string &sessionId, SessionInfo session);
     bool HasActiveSessionLocked(int32_t userId) const;
     void DecreasePendingSessionLocked(uint32_t sourceTokenId);
     void DecreaseActiveSessionLocked(int32_t userId, uint32_t sourceTokenId);
@@ -94,6 +100,8 @@ private:
     void Expire(const std::string &sessionId, uint64_t generation);
     void CleanupInactive(const std::string &sessionId, uint64_t generation);
 
+    // Serialize mount and unmount without holding the session lock while joining the FUSE loop.
+    std::mutex mountMutex_;
     mutable std::mutex mutex_;
     std::map<std::string, SessionInfo> sessions_;
     uint32_t pendingSessionCount_ = 0;

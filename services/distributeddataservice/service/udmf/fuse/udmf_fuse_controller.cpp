@@ -34,7 +34,6 @@
 #include "udmf_fuse_session_manager.h"
 #include "virtual_entry_provider.h"
 #include "virtual_entry_provider_proxy.h"
-#include "virtual_entry_read_callback_stub.h"
 
 namespace OHOS::UDMF {
 namespace {
@@ -264,7 +263,7 @@ struct UdmfFuseController::ProviderGate {
     std::deque<Waiter> waiters;
 };
 
-class UdmfFuseController::ProviderReadCallback final : public VirtualEntryReadCallbackStub {
+class UdmfFuseController::ProviderReadCallback final {
 public:
     struct Result {
         std::mutex mutex;
@@ -282,12 +281,12 @@ public:
     {
     }
 
-    ~ProviderReadCallback() override
+    ~ProviderReadCallback()
     {
         Release(false);
     }
 
-    int32_t OnResult(int32_t status, const std::vector<uint8_t> &data) override
+    int32_t OnResult(int32_t status, const std::vector<uint8_t> &data)
     {
         bool responsive = false;
         {
@@ -1174,14 +1173,15 @@ int32_t UdmfFuseController::ProviderRead(const sptr<IRemoteObject> &provider, co
         return ret;
     }
     auto result = std::make_shared<ProviderReadCallback::Result>();
-    sptr<ProviderReadCallback> callback = new (std::nothrow)
-        ProviderReadCallback(result, providerGate_, provider, request.sessionId, static_cast<size_t>(request.length));
-    if (callback == nullptr) {
-        providerGate_->Release(provider, request.sessionId, false);
+    auto callback = std::make_shared<ProviderReadCallback>(
+        result, providerGate_, provider, request.sessionId, static_cast<size_t>(request.length));
+    auto remoteCallback = GetUdmfFuseBackendHost().makeReadCallback(
+        [callback](int32_t status, const std::vector<uint8_t> &data) { return callback->OnResult(status, data); });
+    if (remoteCallback == nullptr) {
         return -ENOMEM;
     }
     VirtualEntryProviderProxy providerProxy(provider);
-    ret = providerProxy.ReadAsync(request.id, request.offset, request.length, callback->AsObject());
+    ret = providerProxy.ReadAsync(request.id, request.offset, request.length, remoteCallback);
     if (ret != 0) {
         return ret;
     }
