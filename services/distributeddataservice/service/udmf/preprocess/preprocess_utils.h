@@ -90,6 +90,7 @@ private:
     static void AppendHtmlUri(UriInfo &uriInfo, const std::string &serverAuthUri,
         std::vector<std::string> &htmlAuthUrisToCheck, std::unordered_set<std::string> &queuedAuthUriSet);
     static bool ValidateImageFileUri(const std::string &uri, uint32_t tokenId);
+    static void ParseFilenameExtensions(const UDDetails &details, Summary &summary);
 };
 } // namespace UDMF
 } // namespace OHOS

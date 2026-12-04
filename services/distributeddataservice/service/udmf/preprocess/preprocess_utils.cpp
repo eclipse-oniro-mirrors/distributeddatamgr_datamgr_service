@@ -848,22 +848,30 @@ Status PreProcessUtils::GetSummaryFromDetails(const UDDetails &details, Summary 
             summary.totalSize += *int64Value;
         }
     }
-    auto extIt = details.find(FILENAME_EXTENSIONS);
-    if (extIt != details.end()) {
-        auto extStr = std::get_if<std::string>(&extIt->second);
-        if (extStr != nullptr && !extStr->empty()) {
-            std::istringstream iss(*extStr);
-            std::string ext;
-            while (summary.filenameExtensions.size() < MAX_FILENAME_EXTENSIONS && (iss >> ext)) {
-                summary.filenameExtensions.emplace_back(ext);
-            }
-            if (iss >> ext) {
-                ZLOGW("filenameExtensions exceed limit %{public}zu, truncate.", MAX_FILENAME_EXTENSIONS);
-            }
-        }
-    }
+    ParseFilenameExtensions(details, summary);
     summary.version = CURRENT_SUMMARY_VERSION;
     return E_OK;
+}
+
+void PreProcessUtils::ParseFilenameExtensions(const UDDetails &details, Summary &summary)
+{
+    auto extIt = details.find(FILENAME_EXTENSIONS);
+    if (extIt == details.end()) {
+        return;
+    }
+    auto extStr = std::get_if<std::string>(&extIt->second);
+    if (extStr == nullptr || extStr->empty()) {
+        return;
+    }
+    std::istringstream iss(*extStr);
+    std::string ext;
+    while (iss >> ext) {
+        if (summary.filenameExtensions.size() >= MAX_FILENAME_EXTENSIONS) {
+            ZLOGW("filenameExtensions exceed limit %{public}zu, truncate.", MAX_FILENAME_EXTENSIONS);
+            break;
+        }
+        summary.filenameExtensions.emplace_back(ext);
+    }
 }
 
 void PreProcessUtils::GetSummaryFromLoadInfo(const DataLoadInfo &dataLoadInfo, Summary &summary)
