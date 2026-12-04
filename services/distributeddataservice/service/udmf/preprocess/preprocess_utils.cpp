@@ -58,6 +58,7 @@ constexpr char PARENT_DIRECTORY_SEGMENT[] = "..";
 constexpr size_t PARENT_DIRECTORY_SEGMENT_LENGTH = sizeof(PARENT_DIRECTORY_SEGMENT) - 1;
 static constexpr uint32_t DOCS_LOCAL_PATH_SUBSTR_START_INDEX = 1;
 static constexpr uint32_t VERIFY_URI_PERMISSION_MAX_SIZE = 500;
+static constexpr size_t MAX_FILENAME_EXTENSIONS = 1024;
 static constexpr size_t TEMP_UDATA_RECORD_SIZE = 1;
 static constexpr uint32_t PREFIX_LEN = 24;
 static constexpr uint32_t INDEX_LEN = 8;
@@ -854,6 +855,10 @@ Status PreProcessUtils::GetSummaryFromDetails(const UDDetails &details, Summary 
             std::istringstream iss(*extStr);
             std::string ext;
             while (iss >> ext) {
+                if (summary.filenameExtensions.size() >= MAX_FILENAME_EXTENSIONS) {
+                    ZLOGW("filenameExtensions exceed limit %{public}zu, truncate.", MAX_FILENAME_EXTENSIONS);
+                    break;
+                }
                 summary.filenameExtensions.emplace_back(ext);
             }
         }
