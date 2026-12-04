@@ -1,5 +1,5 @@
-/*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+/**
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -39,6 +39,7 @@
 #include "metadata/special_channel_data.h"
 #include "metadata/store_debug_info.h"
 #include "metadata/store_meta_data_local.h"
+#include "metadata/user_meta_data.h"
 #include "mock/db_store_mock.h"
 #include "mock/device_manager_adapter_mock.h"
 #include "mock/device_matrix_mock.h"
@@ -556,7 +557,7 @@ HWTEST_F(RdbServiceImplTest, IsNeedMetaSync001, TestSize.Level0)
 
 /**
  * @tc.name: IsNeedMetaSync002
- * @tc.desc: Test IsNeedMetaSync when LoadMeta fails for StoreMetaData.
+ * @tc.desc: Test IsNeedMetaSync when the active user's store meta exists on the remote device.
  * @tc.type: FUNC
  * @tc.require:
  * @tc.author: zhaojh
@@ -568,12 +569,19 @@ HWTEST_F(RdbServiceImplTest, IsNeedMetaSync002, TestSize.Level0)
     auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
 
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKeyWithoutPath(), metaData_, false), true);
     std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
     RdbServiceImpl service;
     bool result = service.IsNeedMetaSync(metaData_, devices);
 
     EXPECT_EQ(result, false);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
 }
 
@@ -4079,6 +4087,11 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
     CapMetaData capMetaData;
     auto capKey = CapMetaRow::GetKeyFor("device_uuid");
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(savedMeta.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
     EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
         .WillRepeatedly(Return("device_uuid"));
     auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
@@ -4106,6 +4119,7 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
 
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(savedMeta.GetKeyWithoutPath(), false), true);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end()), true), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
 
     // Restore dbStatus_ to avoid affecting other tests
     dbStatus_ = E_OK;
