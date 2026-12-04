@@ -854,12 +854,11 @@ Status PreProcessUtils::GetSummaryFromDetails(const UDDetails &details, Summary 
         if (extStr != nullptr && !extStr->empty()) {
             std::istringstream iss(*extStr);
             std::string ext;
-            while (iss >> ext) {
-                if (summary.filenameExtensions.size() >= MAX_FILENAME_EXTENSIONS) {
-                    ZLOGW("filenameExtensions exceed limit %{public}zu, truncate.", MAX_FILENAME_EXTENSIONS);
-                    break;
-                }
+            while (summary.filenameExtensions.size() < MAX_FILENAME_EXTENSIONS && (iss >> ext)) {
                 summary.filenameExtensions.emplace_back(ext);
+            }
+            if (iss >> ext) {
+                ZLOGW("filenameExtensions exceed limit %{public}zu, truncate.", MAX_FILENAME_EXTENSIONS);
             }
         }
     }
