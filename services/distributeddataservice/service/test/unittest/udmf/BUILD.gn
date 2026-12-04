@@ -78,7 +78,6 @@ ohos_unittest("UdmfRunTimeStoreTest") {
     "googletest:gtest_main",
     "hilog:libhilog",
     "hisysevent:libhisysevent",
-    "image_framework:image",
     "ipc:ipc_core",
     "kv_store:datamgr_common",
     "kv_store:distributeddata_inner",
@@ -148,7 +147,6 @@ ohos_unittest("UdmfServiceImplTest") {
     "googletest:gtest_main",
     "hilog:libhilog",
     "hisysevent:libhisysevent",
-    "image_framework:image",
     "ipc:ipc_core",
     "kv_store:distributeddata_inner",
     "kv_store:distributeddata_mgr",
@@ -209,6 +207,7 @@ template("udmf_service_impl_mock_test") {
       "${data_service_path}/service/udmf/udmf_service_impl.cpp",
       "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     ]
+    sources += invoker.test_sources
     if (invoker.security_guard_enabled) {
       defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
       sources += [
@@ -217,12 +216,7 @@ template("udmf_service_impl_mock_test") {
         "${data_service_path}/service/udmf/security_guard/auth_timeout_policy.cpp",
         "${data_service_path}/service/udmf/security_guard/drag_auth_coordinator.cpp",
         "${data_service_path}/service/udmf/security_guard/drag_auth_event_encoder.cpp",
-        "udmf_fuse_tdd_test.cpp",
-        "udmf_service_auth_entry_test.cpp",
-        "udmf_service_impl_mock_test.cpp",
       ]
-    } else {
-      sources += [ "udmf_security_guard_disabled_test.cpp" ]
     }
 
     include_dirs = [
@@ -274,7 +268,6 @@ template("udmf_service_impl_mock_test") {
       "hisysevent:libhisysevent",
       "hitrace:hitrace_meter",
       "hitrace:libhitracechain",
-      "image_framework:image",
       "ipc:ipc_core",
       "init:libbegetutil",
       "json:nlohmann_json_static",
@@ -289,9 +282,6 @@ template("udmf_service_impl_mock_test") {
       "udmf:utd_client",
       "udmf:virtual_entry_provider_proxy",
     ]
-    if (invoker.security_guard_enabled) {
-      external_deps += [ "image_framework:image_native" ]
-    }
     sanitize = {
       cfi = true
       cfi_cross_dso = true
@@ -302,11 +292,19 @@ template("udmf_service_impl_mock_test") {
 }
 
 udmf_service_impl_mock_test("UdmfServiceImplMockTest") {
-  security_guard_enabled = true
+  security_guard_enabled = udmf_security_guard_enabled
+  test_sources = [
+    "udmf_fuse_tdd_test.cpp",
+    "udmf_service_impl_mock_test.cpp",
+  ]
+  if (udmf_security_guard_enabled) {
+    test_sources += [ "udmf_service_auth_entry_test.cpp" ]
+  }
 }
 
 udmf_service_impl_mock_test("UdmfSecurityGuardDisabledTest") {
   security_guard_enabled = false
+  test_sources = [ "udmf_security_guard_disabled_test.cpp" ]
 }
 
 ohos_unittest("UdmfPermissionPolicyUtilsTest") {
@@ -413,7 +411,6 @@ ohos_unittest("UdmfServiceStubTest") {
     "c_utils:utils",
     "googletest:gmock",
     "hilog:libhilog",
-    "image_framework:image",
     "ipc:ipc_core",
     "kv_store:distributeddata_inner",
     "kv_store:distributeddb",
@@ -529,8 +526,6 @@ ohos_unittest("UdmfServiceStubMockTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
-    "image_framework:image_native",
     "ipc:ipc_core",
     "init:libbegetutil",
     "json:nlohmann_json_static",
@@ -579,7 +574,6 @@ ohos_unittest("UdmfPreProcessUtilsTest") {
     "hilog:libhilog",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
     "kv_store:distributeddata_inner",
     "kv_store:distributeddb",
     "relational_store:native_rdb",
@@ -636,7 +630,6 @@ ohos_unittest("UdmfPreProcessUtilsMockTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
     "ipc:ipc_single",
     "kv_store:datamgr_common",
     "samgr:samgr_proxy",
@@ -742,8 +735,6 @@ ohos_unittest("UdmfVirtualEntryServiceTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
-    "image_framework:image_native",
     "ipc:ipc_core",
     "init:libbegetutil",
     "json:nlohmann_json_static",
@@ -809,7 +800,6 @@ ohos_unittest("UdmfCheckerManagerTest") {
     "googletest:gtest_main",
     "hilog:libhilog",
     "hisysevent:libhisysevent",
-    "image_framework:image",
     "ipc:ipc_core",
     "kv_store:distributeddata_inner",
     "openssl:libcrypto_shared",
@@ -907,8 +897,6 @@ ohos_unittest("UdmfServiceImplDbCorruptionMockTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
-    "image_framework:image_native",
     "ipc:ipc_core",
     "init:libbegetutil",
     "json:nlohmann_json_static",
@@ -1028,8 +1016,6 @@ ohos_unittest("UdmfDelayDataContainerTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
-    "image_framework:image_native",
     "ipc:ipc_core",
     "init:libbegetutil",
     "json:nlohmann_json_static",
@@ -1142,8 +1128,6 @@ ohos_unittest("UdmfObserverTest") {
     "hisysevent:libhisysevent",
     "hitrace:hitrace_meter",
     "hitrace:libhitracechain",
-    "image_framework:image",
-    "image_framework:image_native",
     "ipc:ipc_core",
     "init:libbegetutil",
     "json:nlohmann_json_static",
@@ -1195,8 +1179,6 @@ ohos_unittest("AuditHelperTest") {
     "common_event_service:cesfwk_innerkits",
     "googletest:gtest_main",
     "hilog:libhilog",
-    "image_framework:image",
-    "image_framework:image_native",
     "json:nlohmann_json_static",
     "kv_store:datamgr_common",
     "udmf:udmf_client",
@@ -1263,9 +1245,6 @@ ohos_unittest("UdmfDragAuthEncoderTest") {
   external_deps = [
     "ability_base:want",
     "hilog:libhilog",
-    "image_framework:image",
-    "image_framework:image_native",
-    "image_framework:pixelmap",
     "json:nlohmann_json_static",
     "udmf:udmf_core",
   ]
@@ -1349,12 +1328,13 @@ group("unittests") {
     ":UdmfRunTimeStoreTest",
     ":UdmfServiceImplDbCorruptionMockTest",
     ":UdmfSecurityGuardDisabledTest",
+    ":UdmfServiceImplMockTest",
     ":UdmfServiceImplTest",
     ":UdmfServiceStubMockTest",
     ":UdmfServiceStubTest",
     ":UdmfVirtualEntryServiceTest",
   ]
-  # Match the service's SG switch so unsupported products run only the disabled path.
+  # Only SG-specific tests depend on the product's SG switch.
   if (udmf_security_guard_enabled) {
     deps += [
       ":UdmfAuthDegradationPolicyTest",
@@ -1363,7 +1343,6 @@ group("unittests") {
       ":UdmfAuthTimeoutTest",
       ":UdmfDragAuthCoordinatorTest",
       ":UdmfDragAuthEncoderTest",
-      ":UdmfServiceImplMockTest",
     ]
   }
 }

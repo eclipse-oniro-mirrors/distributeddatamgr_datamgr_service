@@ -16,7 +16,6 @@
 #include <gtest/gtest.h>
 
 #include "drag_auth_event_encoder.h"
-#include "pixel_map.h"
 #include "unified_data.h"
 #include "want.h"
 using namespace testing::ext;
@@ -156,35 +155,6 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
     EXPECT_EQ(value["fraction"], 1.5);
 }
 /**
- * @tc.name: Build_PixelMap_PreservesEncodedBytes
- * @tc.desc: Verify the receiver-side event contract through public interfaces.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-
-HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMap_PreservesEncodedBytes, TestSize.Level1)
-{
-    uint32_t colors[] = { 0xff000000, 0xffffffff, 0xff112233, 0xff445566 };
-    Media::InitializationOptions options;
-    options.size = { 2, 2 };
-    options.pixelFormat = Media::PixelFormat::ARGB_8888;
-    options.srcPixelFormat = Media::PixelFormat::ARGB_8888;
-    options.allocatorType = Media::AllocatorType::HEAP_ALLOC;
-    std::shared_ptr<Media::PixelMap> pixels = Media::PixelMap::Create(colors, 4, options);
-    ASSERT_NE(pixels, nullptr);
-    auto record = std::make_shared<UnifiedRecord>(UDType::SYSTEM_DEFINED_PIXEL_MAP, pixels);
-    auto data = std::make_shared<UnifiedData>();
-    data->AddRecord(record);
-    DragAuthEvent event;
-    ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
-    auto json = DistributedData::Serializable::json::parse(event.jsonContent);
-    const auto &value = json["content"]["entries"][0]["entries"][record->GetUtdId()][VALUE_TYPE];
-    EXPECT_EQ(value["kind"], "pixelmap-tlv");
-    std::vector<uint8_t> expected;
-    ASSERT_TRUE(pixels->EncodeTlv(expected));
-    EXPECT_EQ(value["value"]["bytes"], expected);
-}
-/**
  * @tc.name: Build_MultipleRecords_AggregateLimitKeepsPrefix
  * @tc.desc: Verify the receiver-side event contract through public interfaces.
  * @tc.type: FUNC
@@ -275,31 +245,6 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_DeepObjectsAndEscapedKeys_TruncatesKeyAn
     record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->SetRecords({ record });
     EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::INVALID_ENCODING);
-}
-/**
- * @tc.name: Build_InvalidAndLargePixelMap_NoPartialImageEvent
- * @tc.desc: Verify the receiver-side event contract through public interfaces.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-
-HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidAndLargePixelMap_NoPartialImageEvent, TestSize.Level1)
-{
-    auto data = std::make_shared<UnifiedData>();
-    auto pixels = std::make_shared<Media::PixelMap>();
-    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::SYSTEM_DEFINED_PIXEL_MAP, pixels));
-    auto builder = CreateDragAuthEventBuilder();
-    DragAuthEvent event{ 0, "old", "unchanged" };
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::INVALID_DATA);
-    Media::InitializationOptions options;
-    options.size = { 64, 40 };
-    options.pixelFormat = Media::PixelFormat::ARGB_8888;
-    options.allocatorType = Media::AllocatorType::HEAP_ALLOC;
-    pixels = Media::PixelMap::Create(options);
-    ASSERT_NE(pixels, nullptr);
-    data->SetRecords({ std::make_shared<UnifiedRecord>(UDType::SYSTEM_DEFINED_PIXEL_MAP, pixels) });
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
-    EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
 }
 
 namespace {

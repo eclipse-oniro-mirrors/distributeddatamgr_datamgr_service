@@ -25,7 +25,6 @@
 #include "common_event_publish_info.h"
 #include "executor_pool.h"
 #include "log_print.h"
-#include "pixelmap_loader.h"
 #include "temp_udata_loader.h"
 #include "unified_meta.h"
 #include "unified_record.h"
@@ -54,6 +53,7 @@ static constexpr size_t JSON_BINARY_OVERHEAD = 25;
 static constexpr size_t JSON_PRINTABLE_CHAR_MIN = 0x20;
 static constexpr size_t PERCENTAGE_DENOMINATOR = 100;
 static constexpr size_t MAX_WANT_TRUNCATE_ITERATIONS = 20;
+static constexpr const char *PIXELMAP_PLACEHOLDER = "[PixelMap]";
 
 size_t AuditHelper::GetUtf8PrefixLength(const std::string &value, size_t maxBytes)
 {
@@ -166,28 +166,6 @@ nlohmann::json AuditHelper::ConvertWantToJson(std::shared_ptr<OHOS::AAFwk::Want>
     return wantJson;
 }
 
-nlohmann::json AuditHelper::ConvertPixelMapToJson(std::shared_ptr<OHOS::Media::PixelMap> pixelMap)
-{
-    nlohmann::json pixelMapJson;
-    if (pixelMap == nullptr) {
-        return pixelMapJson;
-    }
-    std::vector<uint8_t> encodedData;
-    PixelMapLoader loader;
-    if (loader.EncodeTlv(pixelMap, encodedData)) {
-        if (encodedData.size() > MAX_DATA_SIZE) {
-            ZLOGW("PixelMap data size %{public}zu exceeds limit %{public}zu, truncated",
-                encodedData.size(), MAX_DATA_SIZE);
-            encodedData.resize(MAX_DATA_SIZE);
-        }
-        pixelMapJson["encodedData"] = nlohmann::json::binary(encodedData);
-    } else {
-        ZLOGE("Encode pixelMap error");
-    }
-
-    return pixelMapJson;
-}
-
 nlohmann::json AuditHelper::ConvertObjectToJson(std::shared_ptr<Object> object)
 {
     if (object == nullptr) {
@@ -232,8 +210,7 @@ nlohmann::json AuditHelper::ConvertValueToJson(const ValueType &value, size_t ma
         auto want = std::get<std::shared_ptr<OHOS::AAFwk::Want>>(value);
         return ConvertWantToJson(want);
     } else if (std::holds_alternative<std::shared_ptr<OHOS::Media::PixelMap>>(value)) {
-        auto pixelMap = std::get<std::shared_ptr<OHOS::Media::PixelMap>>(value);
-        return ConvertPixelMapToJson(pixelMap);
+        return std::string(PIXELMAP_PLACEHOLDER);
     } else if (std::holds_alternative<std::shared_ptr<Object>>(value)) {
         auto object = std::get<std::shared_ptr<Object>>(value);
         return ConvertObjectToJson(object);
