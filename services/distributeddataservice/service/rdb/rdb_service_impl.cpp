@@ -857,6 +857,9 @@ bool RdbServiceImpl::IsNeedMetaSync(const StoreMetaData &meta, const std::vector
                 break;
             }
         }
+        if (isAfterMeta) {
+            break;
+        }
     }
     return isAfterMeta;
 }
