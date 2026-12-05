@@ -49,6 +49,7 @@
 #include "metadata/store_debug_info.h"
 #include "metadata/store_meta_data.h"
 #include "metadata/store_meta_data_local.h"
+#include "metadata/user_meta_data.h"
 #include "permit_delegate.h"
 #include "rdb_general_store.h"
 #include "rdb_hiview_adapter.h"
@@ -750,7 +751,7 @@ std::function<int()> RdbServiceImpl::GetSyncTask(const StoreMetaData &metaData, 
         auto complete = [rdbQuery, store, syncParam, notify, option, devicesConvertInfo](const auto &results) mutable {
             auto [devices, _] = ProcessResult(results);
             auto [status, dbStatus] = store->Sync(devices, rdbQuery, notify, syncParam);
-            if (status != GeneralError::E_OK && option.enableErrorDetail) {
+            if (status != GeneralError::E_OK) {
                 HandleSyncError(devicesConvertInfo.uuids, static_cast<DistributedDB::DBStatus>(dbStatus), notify);
             }
         };
@@ -793,15 +794,6 @@ bool RdbServiceImpl::IsNeedMetaSync(const StoreMetaData &meta, const std::vector
 {
     bool isAfterMeta = false;
     for (const auto &uuid : uuids) {
-        auto metaData = meta;
-        metaData.deviceId = uuid;
-        CapMetaData capMeta;
-        auto capKey = CapMetaRow::GetKeyFor(uuid);
-        if (!MetaDataManager::GetInstance().LoadMeta(std::string(capKey.begin(), capKey.end()), capMeta) ||
-            !MetaDataManager::GetInstance().LoadMeta(metaData.GetKeyWithoutPath(), metaData)) {
-            isAfterMeta = true;
-            break;
-        }
         auto [exist, mask] = DeviceMatrix::GetInstance().GetRemoteMask(uuid);
         if ((mask & DeviceMatrix::META_STORE_MASK) == DeviceMatrix::META_STORE_MASK) {
             isAfterMeta = true;
@@ -810,6 +802,33 @@ bool RdbServiceImpl::IsNeedMetaSync(const StoreMetaData &meta, const std::vector
         auto [existLocal, localMask] = DeviceMatrix::GetInstance().GetMask(uuid);
         if ((localMask & DeviceMatrix::META_STORE_MASK) == DeviceMatrix::META_STORE_MASK) {
             isAfterMeta = true;
+            break;
+        }
+        CapMetaData capMeta;
+        auto capKey = CapMetaRow::GetKeyFor(uuid);
+        if (!MetaDataManager::GetInstance().LoadMeta(std::string(capKey.begin(), capKey.end()), capMeta)) {
+            isAfterMeta = true;
+            break;
+        }
+        UserMetaData userMetaData;
+        if (!MetaDataManager::GetInstance().LoadMeta(UserMetaRow::GetKeyFor(uuid), userMetaData)) {
+            isAfterMeta = true;
+            break;
+        }
+        isAfterMeta = true;
+        for (const auto &user : userMetaData.users) {
+            if (!user.isActive) {
+                continue;
+            }
+            auto metaData = meta;
+            metaData.deviceId = uuid;
+            metaData.user = std::to_string(user.id);
+            if (MetaDataManager::GetInstance().LoadMeta(metaData.GetKeyWithoutPath(), metaData)) {
+                isAfterMeta = false;
+                break;
+            }
+        }
+        if (isAfterMeta) {
             break;
         }
     }

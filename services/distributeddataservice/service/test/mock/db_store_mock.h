@@ -120,8 +120,10 @@ public:
         const std::function<void(const std::map<std::string, DBStatus> &devicesMap)> &onComplete) override;
     DBStatus CancelSync(uint32_t syncId) override;
     DatabaseStatus GetDatabaseStatus() const override;
+    void SetMetaSyncComplete(bool enable);
 private:
     static const uint32_t DEFAULT_SIZE = 0;
+    static bool metaSyncComplete_;
     DBStatus Get(ConcurrentMap<Key, Value> &store, const Key &key, Value &value) const;
     DBStatus GetEntries(ConcurrentMap<Key, Value> &store, const Key &keyPrefix, std::vector<Entry> &entries) const;
     DBStatus PutBatch(ConcurrentMap<Key, Value> &store, const std::vector<Entry> &entries);
