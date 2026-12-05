@@ -4238,6 +4238,108 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
 }
 
 /**
+ * @tc.name: GetSyncTask_003
+ * @tc.desc: Test GetSyncTask when the meta sync path completes and the data sync fails.
+ *           Covers the complete callback branch: status != E_OK always reports via
+ *           HandleSyncError, no longer gated by option.enableErrorDetail.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, GetSyncTask_003, TestSize.Level0)
+{
+    dbStatus_ = GeneralError::E_ERROR;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+
+    // Make the meta store complete device sync successfully, so the metadata sync path
+    // invokes the complete callback (the default mock returns NOT_SUPPORT without callback).
+    dbStoreMock_->SetMetaSyncComplete(true);
+
+    // Only UserMetaData exists on the remote device: IsNeedMetaSync returns true (no
+    // CapMetaData) while SyncStoreMeta still has keys, so the complete callback is invoked.
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
+        .WillRepeatedly(Return("device_uuid"));
+    auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
+    BDeviceMatrix::deviceMatrix = deviceMatrixMock;
+    EXPECT_CALL(*deviceMatrixMock, GetRemoteMask(testing::A<const std::string &>(), testing::_))
+        .WillRepeatedly(testing::Return(std::make_pair(true, static_cast<uint16_t>(0))));
+
+    RdbServiceImpl service;
+    RdbService::Option option;
+    option.mode = DistributedData::GeneralStore::AUTO_SYNC_MODE;
+    PredicatesMemo predicates;
+    predicates.devices_ = { "device1" };
+
+    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    ASSERT_NE(task, nullptr);
+    auto result = task();
+    // The metadata sync succeeds and the complete callback observes the data sync failure
+    // (dbStatus_ is E_ERROR), so HandleSyncError is invoked even without enableErrorDetail.
+    EXPECT_EQ(result, RDB_OK);
+
+    // Restore the meta sync behavior, device matrix and db status for other tests.
+    BDeviceMatrix::deviceMatrix = nullptr;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    dbStoreMock_->SetMetaSyncComplete(false);
+    dbStatus_ = E_OK;
+}
+
+/**
+ * @tc.name: GetSyncTask_004
+ * @tc.desc: Test GetSyncTask when the meta sync path completes and the data sync succeeds.
+ *           Covers the complete callback branch: status == E_OK skips HandleSyncError.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, GetSyncTask_004, TestSize.Level0)
+{
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+
+    // Make the meta store complete device sync successfully, so the metadata sync path
+    // invokes the complete callback (the default mock returns NOT_SUPPORT without callback).
+    dbStoreMock_->SetMetaSyncComplete(true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
+        .WillRepeatedly(Return("device_uuid"));
+    auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
+    BDeviceMatrix::deviceMatrix = deviceMatrixMock;
+    EXPECT_CALL(*deviceMatrixMock, GetRemoteMask(testing::A<const std::string &>(), testing::_))
+        .WillRepeatedly(testing::Return(std::make_pair(true, static_cast<uint16_t>(0))));
+
+    RdbServiceImpl service;
+    RdbService::Option option;
+    option.mode = DistributedData::GeneralStore::AUTO_SYNC_MODE;
+    PredicatesMemo predicates;
+    predicates.devices_ = { "device1" };
+
+    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    ASSERT_NE(task, nullptr);
+    auto result = task();
+    // Both the metadata sync and the data sync succeed, no error is reported.
+    EXPECT_EQ(result, RDB_OK);
+
+    // Restore the meta sync behavior and device matrix for other tests.
+    BDeviceMatrix::deviceMatrix = nullptr;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    dbStoreMock_->SetMetaSyncComplete(false);
+}
+
+/**
  * @tc.name: GetStoreMetaDataWithInvalidAreaLessThanEL0
  * @tc.desc: Test GetStoreMetaData with invalid area value less than EL0
  * @tc.type: FUNC
