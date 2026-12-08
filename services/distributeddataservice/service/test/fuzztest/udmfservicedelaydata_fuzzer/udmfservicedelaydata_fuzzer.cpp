@@ -13,31 +13,32 @@
  * limitations under the License.
  */
 
-#include <fuzzer/FuzzedDataProvider.h>
-
 #include "udmfservicedelaydata_fuzzer.h"
 
+#include <fuzzer/FuzzedDataProvider.h>
+
 #include "accesstoken_kit.h"
-#include "distributeddata_udmf_ipc_interface_code.h"
-#include "itypes_util.h"
-#include "ipc_skeleton.h"
-#include "message_parcel.h"
-#include "securec.h"
-#include "token_setproc.h"
-#include "udmf_service_impl.h"
-#include "udmf_types_util.h"
 #include "bootstrap.h"
-#include "observer_factory.h"
-#include "drag_observer.h"
 #include "data_handler.h"
 #include "delay_data_acquire_container.h"
 #include "device_manager_adapter.h"
+#include "distributeddata_udmf_ipc_interface_code.h"
+#include "drag_observer.h"
+#include "ipc_skeleton.h"
+#include "iremote_stub.h"
+#include "itypes_util.h"
+#include "iudmf_notifier.h"
 #include "kvstore_meta_manager.h"
 #include "lifecycle_manager.h"
 #include "log_print.h"
+#include "message_parcel.h"
 #include "nativetoken_kit.h"
+#include "observer_factory.h"
+#include "securec.h"
+#include "token_setproc.h"
 #include "udmf_notifier_proxy.h"
 #include "udmf_service_impl.h"
+#include "udmf_types_util.h"
 #include "unified_data_helper.h"
 
 using namespace OHOS::UDMF;
@@ -51,6 +52,19 @@ constexpr size_t NUM_MAX = 12;
 static constexpr int ID_LEN = 32;
 static constexpr int MINIMUM = 48;
 static constexpr int MAXIMUM = 121;
+
+// Local notifier stub carrying the IUdmfNotifier descriptor so the service
+// side iface_cast succeeds and the delay-data chain keeps a live observer;
+// a plain IPCObjectStub fails the descriptor query and the handler bails
+// before the impl is reached.
+class FuzzDelayNotifier : public IRemoteStub<IUdmfNotifier> {
+public:
+    void HandleDelayObserver(const std::string &key, const DataLoadInfo &dataLoadInfo) override
+    {
+        (void)key;
+        (void)dataLoadInfo;
+    }
+};
 static constexpr int USERID = 100;
 static constexpr int INSTINDEX = 0;
 static constexpr const char *BUNDLENAME = "com.test.demo";
@@ -59,8 +73,7 @@ static constexpr const char *SCHEME_SEPARATOR = "udmf://drag/com.example.app/saj
 static void GrantPermissionNative()
 {
     const char *perms[3] = {
-        "ohos.permission.DISTRIBUTED_DATASYNC",
-        "ohos.permission.ACCESS_SERVICE_DM",
+        "ohos.permission.DISTRIBUTED_DATASYNC", "ohos.permission.ACCESS_SERVICE_DM",
         "ohos.permission.MONITOR_DEVICE_NETWORK_STATE" // perms[2] is a permission parameter
     };
     TokenInfoParams infoInstance = {
@@ -78,10 +91,16 @@ static void GrantPermissionNative()
     AccessTokenKit::ReloadNativeTokenInfo();
 }
 
-static void SetUpTestCase(void) {}
-static void TearDownTestCase(void) {}
+static void SetUpTestCase(void)
+{
+}
+static void TearDownTestCase(void)
+{
+}
 static void DeleteTestHapToken();
-void SetUp() {}
+void SetUp()
+{
+}
 void TearDown()
 {
     DeleteTestHapToken();
@@ -90,37 +109,24 @@ void TearDown()
 void AllocTestHapToken()
 {
     HapInfoParams info = {
-        .userID = USERID,
-        .bundleName = BUNDLENAME,
-        .instIndex = INSTINDEX,
-        .appIDDesc = "ohos.test.demo1"
+        .userID = USERID, .bundleName = BUNDLENAME, .instIndex = INSTINDEX, .appIDDesc = "ohos.test.demo1"
     };
 
-    HapPolicyParams policy = {
-        .apl = APL_NORMAL,
+    HapPolicyParams policy = { .apl = APL_NORMAL,
         .domain = "test.domain",
-        .permList = {
-            {
-                .permissionName = "ohos.permission.test",
-                .bundleName = BUNDLENAME,
-                .grantMode = 1,
-                .availableLevel = APL_NORMAL,
-                .label = "label",
-                .labelId = 1,
-                .description = "test1",
-                .descriptionId = 1
-            }
-        },
-        .permStateList = {
-            {
-                .permissionName = "ohos.permission.test",
-                .isGeneral = true,
-                .resDeviceID = { "local" },
-                .grantStatus = { PermissionState::PERMISSION_GRANTED },
-                .grantFlags = { 1 }
-            }
-        }
-    };
+        .permList = { { .permissionName = "ohos.permission.test",
+            .bundleName = BUNDLENAME,
+            .grantMode = 1,
+            .availableLevel = APL_NORMAL,
+            .label = "label",
+            .labelId = 1,
+            .description = "test1",
+            .descriptionId = 1 } },
+        .permStateList = { { .permissionName = "ohos.permission.test",
+            .isGeneral = true,
+            .resDeviceID = { "local" },
+            .grantStatus = { PermissionState::PERMISSION_GRANTED },
+            .grantFlags = { 1 } } } };
     auto tokenID = AccessTokenKit::AllocHapToken(info, policy);
     SetSelfTokenID(tokenID.tokenIDEx);
 }
@@ -182,11 +188,12 @@ void SetDelayInfoFuzz(FuzzedDataProvider &provider)
     dataLoadInfo.types.emplace(provider.ConsumeRandomLengthString());
     dataLoadInfo.sequenceKey = provider.ConsumeRandomLengthString();
     ITypesUtil::Marshal(requestUpdate, dataLoadInfo);
-    sptr<IRemoteObject> iUdmfNotifier = nullptr;
+    sptr<IRemoteObject> iUdmfNotifier =
+        provider.ConsumeBool() ? sptr<IRemoteObject>(new (std::nothrow) FuzzDelayNotifier()) : nullptr;
     ITypesUtil::Marshal(requestUpdate, iUdmfNotifier);
     MessageParcel replyUpdate;
-    udmfServiceImpl->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_INFO),
-        requestUpdate, replyUpdate);
+    udmfServiceImpl->OnRemoteRequest(
+        static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_INFO), requestUpdate, replyUpdate);
     udmfServiceImpl->OnBind(
         { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
@@ -227,8 +234,8 @@ void PushDelayDataFuzz(FuzzedDataProvider &provider)
     ITypesUtil::Marshal(requestUpdate, data, summary);
 
     MessageParcel replyUpdate;
-    udmfServiceImpl->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_DATA),
-        requestUpdate, replyUpdate);
+    udmfServiceImpl->OnRemoteRequest(
+        static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_DATA), requestUpdate, replyUpdate);
     udmfServiceImpl->OnBind(
         { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
@@ -317,7 +324,7 @@ void HandleRemoteDelayDataFuzz(FuzzedDataProvider &provider)
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     udmfServiceImpl->HandleRemoteDelayData(key);
 }
-}
+} // namespace OHOS
 
 /* Fuzzer entry point */
 extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
@@ -329,7 +336,7 @@ extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
 }
 
 /* Fuzzer entry point */
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     FuzzedDataProvider provider(data, size);
     OHOS::SetUpTestCase();
