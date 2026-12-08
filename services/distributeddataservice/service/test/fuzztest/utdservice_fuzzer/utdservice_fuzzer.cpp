@@ -37,9 +37,11 @@ const std::u16string INTERFACE_TOKEN = u"OHOS.UDMF.UtdService";
 // Local notifier stub carrying the IUtdNotifier descriptor so the service
 // side iface_cast succeeds, the notifier map keeps a live observer and the
 // notify path dispatches through the proxy.
+using DescriptorCfgs = std::vector<TypeDescriptorCfg>;
+
 class FuzzUtdNotifier : public IRemoteStub<IUtdNotifier> {
 public:
-    int32_t RegisterDynamicUtd(const std::vector<TypeDescriptorCfg> &descriptors, const std::string &bundleName) override
+    int32_t RegisterDynamicUtd(const DescriptorCfgs &descriptors, const std::string &bundleName) override
     {
         (void)descriptors;
         (void)bundleName;
