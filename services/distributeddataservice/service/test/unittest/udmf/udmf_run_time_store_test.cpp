@@ -660,34 +660,6 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummary, TestSize.Level1)
 
 
 /**
-* @tc.name: UpgradeSummaryUnavailableData001
-* @tc.desc: version 1 Summary with unavailable UnifiedData keeps old version and empty extensions
-* @tc.type: FUNC
-* @tc.require:
-*/
-HWTEST_F(UdmfRunTimeStoreTest, UpgradeSummaryUnavailableData001, TestSize.Level1)
-{
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
-    bool result = store->Init();
-    EXPECT_TRUE(result);
-
-    Summary summary;
-    summary.summary = { { "general.file", 10 } };
-    summary.version = SUMMARY_VERSION_FORMAT;
-
-    UnifiedKey key(STORE_ID, BUNDLE_NAME, UDMF::PreProcessUtils::GenerateId());
-    auto status = store->PutSummary(key, summary);
-    EXPECT_EQ(status, E_OK);
-
-    Summary outSummary;
-    status = store->GetSummary(key, outSummary);
-    EXPECT_EQ(status, E_OK);
-    EXPECT_EQ(outSummary.version, SUMMARY_VERSION_FORMAT);
-    EXPECT_TRUE(outSummary.filenameExtensions.empty());
-    store->Delete(key.GetKeyCommonPrefix());
-}
-
-/**
 * @tc.name: GetSummaryMiss001
 * @tc.desc: GetSummary returns error when both summary entry and UnifiedData are missing
 * @tc.type: FUNC
@@ -775,95 +747,6 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummaryVersion2EmptyExtensions001, TestSize.Le
     EXPECT_TRUE(outSummary.filenameExtensions.empty());
     EXPECT_EQ(outSummary.summary["general.file"], 10);
     store->Delete(key.GetKeyCommonPrefix());
-}
-
-/**
- * @tc.name: UpgradeSummaryNoOriginalUri001
- * @tc.desc: legacy packed data without original URI upgrades to version 2 with empty extensions
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(UdmfRunTimeStoreTest, UpgradeSummaryNoOriginalUri001, TestSize.Level1)
-{
-    UnifiedKey udKey(STORE_ID, BUNDLE_NAME, UDMF::PreProcessUtils::GenerateId());
-    udKey.GetUnifiedKey();
-    Runtime runtime { .key = udKey };
-    runtime.recordTotalNum = 1;
-
-    UDDetails details;
-    details.insert(std::make_pair(TEMP_UNIFIED_DATA_FLAG, true));
-    details.insert(std::make_pair("general.file", static_cast<int64_t>(100)));
-    auto object = std::make_shared<Object>();
-    object->value_[ORI_URI] = std::string("file:///data/temp_pack.zip");
-    object->value_[DETAILS] = ObjectUtils::ConvertToObject(details);
-    auto record = std::make_shared<UnifiedRecord>(UDType::FILE, object);
-    UnifiedData inputData;
-    inputData.SetRuntime(runtime);
-    inputData.SetRecords({ record });
-
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
-    bool result = store->Init();
-    EXPECT_TRUE(result);
-
-    Summary tmpSummary;
-    auto status = store->Put(inputData, tmpSummary);
-    EXPECT_EQ(status, E_OK);
-
-    Summary legacySummary;
-    legacySummary.summary = { { "general.file", 100 } };
-    legacySummary.version = SUMMARY_VERSION_FORMAT;
-    status = store->PutSummary(udKey, legacySummary);
-    EXPECT_EQ(status, E_OK);
-
-    Summary outSummary;
-    status = store->GetSummary(udKey, outSummary);
-    EXPECT_EQ(status, E_OK);
-    EXPECT_EQ(outSummary.version, SUMMARY_VERSION_FILENAME_EXTENSIONS);
-    EXPECT_TRUE(outSummary.filenameExtensions.empty());
-    EXPECT_EQ(outSummary.summary["general.file"], 100);
-}
-
-/**
- * @tc.name: UpgradeSummaryWithFileData001
- * @tc.desc: version 1 Summary with available file data upgrades to version 2 with extensions
- * @tc.type: FUNC
- * @tc.require:
- */
-HWTEST_F(UdmfRunTimeStoreTest, UpgradeSummaryWithFileData001, TestSize.Level1)
-{
-    UnifiedKey udKey(STORE_ID, BUNDLE_NAME, UDMF::PreProcessUtils::GenerateId());
-    udKey.GetUnifiedKey();
-    Runtime runtime { .key = udKey };
-    runtime.recordTotalNum = 1;
-
-    auto object = std::make_shared<Object>();
-    object->value_[ORI_URI] = std::string("file:///data/test.png");
-    auto record = std::make_shared<UnifiedRecord>(UDType::FILE, object);
-    UnifiedData inputData;
-    inputData.SetRuntime(runtime);
-    inputData.SetRecords({ record });
-
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
-    bool result = store->Init();
-    EXPECT_TRUE(result);
-
-    Summary tmpSummary;
-    auto status = store->Put(inputData, tmpSummary);
-    EXPECT_EQ(status, E_OK);
-
-    Summary legacySummary;
-    legacySummary.summary = { { "general.file", 100 } };
-    legacySummary.version = SUMMARY_VERSION_FORMAT;
-    status = store->PutSummary(udKey, legacySummary);
-    EXPECT_EQ(status, E_OK);
-
-    Summary outSummary;
-    status = store->GetSummary(udKey, outSummary);
-    EXPECT_EQ(status, E_OK);
-    EXPECT_EQ(outSummary.version, SUMMARY_VERSION_FILENAME_EXTENSIONS);
-    ASSERT_EQ(outSummary.filenameExtensions.size(), 1);
-    EXPECT_EQ(outSummary.filenameExtensions[0], ".png");
-    EXPECT_EQ(outSummary.summary["general.file"], 100);
 }
 
 /**

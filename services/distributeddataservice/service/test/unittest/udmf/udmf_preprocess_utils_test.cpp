@@ -943,4 +943,73 @@ HWTEST_F(UdmfPreProcessUtilsTest, GetSummaryFromDetails_FilenameExtensions004, T
     EXPECT_EQ(status, E_OK);
     EXPECT_TRUE(summary.filenameExtensions.empty());
 }
+
+/**
+ * @tc.name: GetSummaryFromDetails_FilenameExtensions005
+ * @tc.desc: GetSummaryFromDetails caps filenameExtensions count to prevent unbounded growth
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfPreProcessUtilsTest, GetSummaryFromDetails_FilenameExtensions005, TestSize.Level1)
+{
+    UDDetails details;
+    details.insert(std::make_pair("general.file", static_cast<int64_t>(100)));
+    std::string extStr;
+    for (int i = 0; i < 1100; ++i) {
+        extStr += ".ext" + std::to_string(i);
+        if (i < 1099) {
+            extStr += " ";
+        }
+    }
+    details.insert(std::make_pair(FILENAME_EXTENSIONS, extStr));
+    Summary summary;
+    auto status = PreProcessUtils::GetSummaryFromDetails(details, summary);
+    EXPECT_EQ(status, E_OK);
+    EXPECT_EQ(summary.filenameExtensions.size(), 1024);
+}
+
+/**
+ * @tc.name: GetSummaryFromDetails_FilenameExtensions006
+ * @tc.desc: GetSummaryFromDetails ignores whitespace-only filenameExtensions string
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfPreProcessUtilsTest, GetSummaryFromDetails_FilenameExtensions006, TestSize.Level1)
+{
+    UDDetails details;
+    details.insert(std::make_pair("general.file", static_cast<int64_t>(100)));
+    details.insert(std::make_pair(FILENAME_EXTENSIONS, std::string("   ")));
+    Summary summary;
+    auto status = PreProcessUtils::GetSummaryFromDetails(details, summary);
+    EXPECT_EQ(status, E_OK);
+    EXPECT_TRUE(summary.filenameExtensions.empty());
+}
+
+/**
+ * @tc.name: GetSummaryFromDetails_FilenameExtensions007
+ * @tc.desc: GetSummaryFromDetails keeps exactly the cap of filenameExtensions without truncating
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfPreProcessUtilsTest, GetSummaryFromDetails_FilenameExtensions007, TestSize.Level1)
+{
+    UDDetails details;
+    details.insert(std::make_pair("general.file", static_cast<int64_t>(100)));
+    std::string extStr;
+    for (int i = 0; i < 1024; ++i) {
+        extStr += ".ext" + std::to_string(i);
+        if (i < 1023) {
+            extStr += " ";
+        }
+    }
+    details.insert(std::make_pair(FILENAME_EXTENSIONS, extStr));
+    Summary summary;
+    auto status = PreProcessUtils::GetSummaryFromDetails(details, summary);
+    EXPECT_EQ(status, E_OK);
+    ASSERT_EQ(summary.filenameExtensions.size(), 1024);
+    EXPECT_EQ(summary.filenameExtensions[1023], ".ext1023");
+}
 }

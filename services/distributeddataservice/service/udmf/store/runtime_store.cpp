@@ -222,29 +222,6 @@ Status RuntimeStore::GetSummary(UnifiedKey &key, Summary &summary)
         ZLOGE("Unmarshal summary failed, key: %{public}s, status:%{public}d", summaryKey.c_str(), status);
         return status;
     }
-    return UpgradeSummaryIfNeeded(key, summary);
-}
-
-Status RuntimeStore::UpgradeSummaryIfNeeded(UnifiedKey &key, Summary &summary)
-{
-    if (summary.version >= SUMMARY_VERSION_FILENAME_EXTENSIONS) {
-        return E_OK;
-    }
-    UnifiedData data;
-    auto status = Get(key.GetUnifiedKey(), data);
-    if (status != E_OK || !data.IsComplete()) {
-        // UnifiedData is not available. Keep the legacy version and empty extensions
-        // so a later query can retry; the original overview is still returned.
-        return E_OK;
-    }
-    summary.filenameExtensions = CollectFilenameExtensions(data);
-    summary.version = SUMMARY_VERSION_FILENAME_EXTENSIONS;
-    // The caller (GetSummary) holds dataMutex_, so this write-back is atomic against
-    // Delete/Update/Put, avoiding resurrecting a deleted summary or overwriting newer ones.
-    auto writeStatus = PutSummary(key, summary);
-    if (writeStatus != E_OK) {
-        ZLOGE("Upgrade summary write back failed, status:%{public}d", writeStatus);
-    }
     return E_OK;
 }
 
