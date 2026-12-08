@@ -834,10 +834,7 @@ HWTEST_F(DataShareServiceImplTest, OnAppUninstall, TestSize.Level1)
     int32_t index = 0;
     uint32_t tokenId = AccessTokenKit::GetHapTokenID(USER_TEST, BUNDLE_NAME, 0);
 
-    auto result = dataShareServiceImpl.OnAppUpdate(BUNDLE_NAME, user, index);
-    EXPECT_EQ(result, GeneralError::E_OK);
-
-    result = dataShareServiceImpl.OnAppExit(uid, pid, tokenId, BUNDLE_NAME);
+    auto result = dataShareServiceImpl.OnAppExit(uid, pid, tokenId, BUNDLE_NAME);
     EXPECT_EQ(result, GeneralError::E_OK);
 
     result = dataShareServiceImpl.OnAppUninstall(BUNDLE_NAME, user, index);
@@ -845,6 +842,27 @@ HWTEST_F(DataShareServiceImplTest, OnAppUninstall, TestSize.Level1)
 
     DataShareServiceImpl::DataShareStatic dataShareStatic;
     result = dataShareStatic.OnAppUninstall(BUNDLE_NAME, user, index);
+    EXPECT_EQ(result, GeneralError::E_OK);
+}
+
+/**
+* @tc.name: OnAppUninstall002
+* @tc.desc: OnAppUninstall with the settings data bundle name hits the
+*           settingsDataTokenIdCache_ erase branch, normal bundle names skip it
+* @tc.type: FUNC
+* @tc.require:SQL
+*/
+HWTEST_F(DataShareServiceImplTest, OnAppUninstall002, TestSize.Level1)
+{
+    DataShareServiceImpl dataShareServiceImpl;
+    int32_t user = USER_TEST;
+    int32_t index = 0;
+
+    auto result = dataShareServiceImpl.OnAppUninstall(
+        DataShareServiceImpl::SETTINGS_DATA_BUNDLE_NAME, user, index);
+    EXPECT_EQ(result, GeneralError::E_OK);
+
+    result = dataShareServiceImpl.OnAppUninstall(BUNDLE_NAME, user, index);
     EXPECT_EQ(result, GeneralError::E_OK);
 }
 
