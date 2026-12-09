@@ -188,12 +188,28 @@ private:
     const size_t maxReadBytes_;
 };
 
+void RegisterFuseNode(UdmfFuseController &controller, const UdmfFuseController::Node &node)
+{
+    UdmfFuseController::TreeNode treeNode;
+    static_cast<UdmfFuseController::Node &>(treeNode) = node;
+    controller.nodes_.emplace(node.inode, std::move(treeNode));
+}
+
 bool WaitForAsyncRequests(const sptr<FuseReadProvider> &provider, size_t count,
     const std::chrono::steady_clock::time_point &deadline)
 {
     std::unique_lock<std::mutex> lock(provider->asyncMutex_);
     return provider->asyncCondition_.wait_until(
         lock, deadline, [&provider, count] { return provider->asyncRequestCount_ == count; });
+}
+
+std::thread StartProviderRead(UdmfFuseController &controller, const sptr<FuseReadProvider> &provider,
+    const UdmfFuseController::ProviderReadRequest &request, std::chrono::steady_clock::time_point deadline)
+{
+    return std::thread([&controller, provider, request, deadline] {
+        std::vector<uint8_t> bytes;
+        EXPECT_EQ(controller.ProviderRead(provider->AsObject(), request, deadline, bytes), 0);
+    });
 }
 } // namespace
 
@@ -620,6 +636,11 @@ HWTEST_F(UdmfServiceImplMockTest, AcquireFuseSessionOpen_DifferentAppUid_ReturnN
         manager.sessions_.emplace(sessionId, session);
     }
 
+    EXPECT_EQ(manager.AcquireOpen(sessionId, targetUid), -EACCES);
+    {
+        std::lock_guard<std::mutex> lock(manager.mutex_);
+        manager.sessions_.at(sessionId).accessUid = targetUid;
+    }
     EXPECT_EQ(manager.AcquireOpen(sessionId, otherAppUid), -EACCES);
     EXPECT_EQ(manager.AcquireOpen(sessionId, targetUid), 0);
 
@@ -754,25 +775,25 @@ HWTEST_F(UdmfServiceImplMockTest, FillFuseStatFs_DifferentTargetUid_FilterPrivat
     constexpr uid_t targetUid = 20010001;
     constexpr uid_t otherAppUid = 20010002;
     UdmfFuseController controller(100);
-    UdmfFuseController::Node root;
+    UdmfFuseController::TreeNode root;
     root.inode = FUSE_ROOT_ID;
     root.entry.type = VirtualEntryType::DIRECTORY;
     controller.nodes_.emplace(root.inode, root);
 
-    UdmfFuseController::Node directory;
+    UdmfFuseController::TreeNode directory;
     directory.inode = FUSE_ROOT_ID + 1;
     directory.targetUid = targetUid;
     directory.entry.type = VirtualEntryType::DIRECTORY;
     controller.nodes_.emplace(directory.inode, directory);
 
-    UdmfFuseController::Node file;
+    UdmfFuseController::TreeNode file;
     file.inode = FUSE_ROOT_ID + 2;
     file.targetUid = targetUid;
     file.entry.type = VirtualEntryType::FILE;
     file.entry.size = 4097;
     controller.nodes_.emplace(file.inode, file);
 
-    UdmfFuseController::Node privateFile;
+    UdmfFuseController::TreeNode privateFile;
     privateFile.inode = FUSE_ROOT_ID + 3;
     privateFile.targetUid = otherAppUid;
     privateFile.entry.type = VirtualEntryType::FILE;
@@ -799,7 +820,7 @@ HWTEST_F(UdmfServiceImplMockTest, AddFuseTree_LargeDirectory_BuildNameIndex, Tes
 {
     constexpr size_t fileCount = 600;
     UdmfFuseController controller(100);
-    UdmfFuseController::Node fuseRoot;
+    UdmfFuseController::TreeNode fuseRoot;
     fuseRoot.inode = FUSE_ROOT_ID;
     fuseRoot.parent = FUSE_ROOT_ID;
     fuseRoot.entry.type = VirtualEntryType::DIRECTORY;
@@ -824,7 +845,7 @@ HWTEST_F(UdmfServiceImplMockTest, AddFuseTree_LargeDirectory_BuildNameIndex, Tes
     ASSERT_EQ(controller.AddTreeLocked(FUSE_ROOT_ID, directory, session, directoryInode), 0);
     auto directoryNode = controller.nodes_.find(directoryInode);
     ASSERT_NE(directoryNode, controller.nodes_.end());
-    EXPECT_TRUE(directoryNode->second.entry.subItems.empty());
+    EXPECT_EQ(directoryNode->second.entry.name, directory.name);
     EXPECT_EQ(directoryNode->second.children.size(), fileCount);
     EXPECT_EQ(directoryNode->second.childrenByName.size(), fileCount);
     auto indexedChild = directoryNode->second.childrenByName.find("file-599.bin");
@@ -875,6 +896,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_ProviderShortRead_FillExpectedBl
     node.sessionId = "short-read-session";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = static_cast<int64_t>(content.size());
+    RegisterFuseNode(controller, node);
     std::shared_ptr<UdmfFuseController::BlockEntry> block;
 
     EXPECT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), 0);
@@ -902,6 +924,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_CacheFull_EvictOldestAndKeepCurr
     node.entry.id = "cache-eviction-file";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = static_cast<int64_t>(blockBytes * blockCount);
+    RegisterFuseNode(controller, node);
     std::shared_ptr<UdmfFuseController::BlockEntry> block;
 
     ASSERT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), 0);
@@ -940,6 +963,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_TransientFailure_RetryAndSucceed
     node.entry.id = "retry-file";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = static_cast<int64_t>(content.size());
+    RegisterFuseNode(controller, node);
     std::shared_ptr<UdmfFuseController::BlockEntry> block;
 
     EXPECT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), 0);
@@ -963,6 +987,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_EmptyReadBeforeEof_ReturnIoError
     node.entry.id = "premature-eof-file";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = 4;
+    RegisterFuseNode(controller, node);
     std::shared_ptr<UdmfFuseController::BlockEntry> block;
 
     EXPECT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), -EIO);
@@ -986,6 +1011,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_PreviousTransientFailure_ReloadB
     node.entry.id = "reload-file";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = static_cast<int64_t>(content.size());
+    RegisterFuseNode(controller, node);
     std::shared_ptr<UdmfFuseController::BlockEntry> failedBlock;
     std::shared_ptr<UdmfFuseController::BlockEntry> loadedBlock;
 
@@ -1011,6 +1037,7 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_BlockWaitExpired_ReturnTimeout, 
     node.entry.id = "timeout-file";
     node.entry.type = VirtualEntryType::FILE;
     node.entry.size = 1;
+    RegisterFuseNode(controller, node);
     auto loadingBlock = std::make_shared<UdmfFuseController::BlockEntry>();
     loadingBlock->deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
     controller.blocks_.emplace(UdmfFuseController::BlockKey{ node.inode, 0 }, loadingBlock);
@@ -1018,6 +1045,38 @@ HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_BlockWaitExpired_ReturnTimeout, 
 
     EXPECT_EQ(controller.GetOrLoadBlock(node, nullptr, 0, block), -ETIMEDOUT);
     EXPECT_EQ(block, loadingBlock);
+}
+
+/**
+ * @tc.name: LoadFuseBlock_DetachedSession_ReturnStale
+ * @tc.desc: Verify a read with a retained inode snapshot cannot recreate a reclaimed cache entry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfServiceImplMockTest, LoadFuseBlock_DetachedSession_ReturnStale, TestSize.Level0)
+{
+    sptr<FuseReadProvider> provider = new FuseReadProvider({ 1 });
+    UdmfFuseController controller(100);
+    UdmfFuseController::Node node;
+    node.inode = FUSE_ROOT_ID + 1;
+    node.sessionId = "reclaimed-session";
+    node.entry.id = "reclaimed-file";
+    node.entry.size = 1;
+    RegisterFuseNode(controller, node);
+    UdmfFuseController::Session session;
+    session.sessionId = node.sessionId;
+    session.provider = provider->AsObject();
+    session.nodes.push_back(node.inode);
+    controller.sessions_.emplace(node.sessionId, std::move(session));
+
+    std::shared_ptr<UdmfFuseController::BlockEntry> block;
+    ASSERT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), 0);
+    ASSERT_NE(controller.DetachSession(node.sessionId, nullptr), nullptr);
+    block.reset();
+
+    EXPECT_EQ(controller.GetOrLoadBlock(node, provider->AsObject(), 0, block), -ESTALE);
+    EXPECT_EQ(provider->readCount_, 1);
+    EXPECT_EQ(block, nullptr);
+    EXPECT_TRUE(controller.blocks_.empty());
 }
 
 /**
@@ -1033,7 +1092,13 @@ HWTEST_F(UdmfServiceImplMockTest, RemoveFuseBlock_LoadingBlock_CancelAndErase, T
     auto loadingBlock = std::make_shared<UdmfFuseController::BlockEntry>();
     controller.blocks_.emplace(key, loadingBlock);
 
-    controller.RemoveBlocksLocked({ inode });
+    const std::string sessionId = "loading-session";
+    UdmfFuseController::TreeNode node;
+    node.inode = inode;
+    node.sessionId = sessionId;
+    controller.nodes_.emplace(inode, std::move(node));
+
+    controller.RemoveBlocksLocked(&sessionId);
 
     EXPECT_TRUE(controller.blocks_.empty());
     EXPECT_EQ(loadingBlock->state, UdmfFuseController::BlockState::CANCELED);
@@ -1060,12 +1125,12 @@ HWTEST_F(UdmfServiceImplMockTest, ProviderRead_CallbackMissing_ReturnTimeout, Te
 }
 
 /**
- * @tc.name: UnloadIfIdle_LateReadCallback_KeepBackendUntilCallbackReturns
- * @tc.desc: Verify a callback can complete safely after the controller is destroyed.
+ * @tc.name: UnloadIfIdle_TimedOutReadCallback_UnloadBeforeCallbackReturns
+ * @tc.desc: Verify a retained read callback can complete safely after unloading the backend.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(UdmfServiceImplMockTest, UnloadIfIdle_LateReadCallback_KeepBackendUntilCallbackReturns, TestSize.Level0)
+HWTEST_F(UdmfServiceImplMockTest, UnloadIfIdle_TimedOutReadCallback_UnloadBeforeCallbackReturns, TestSize.Level0)
 {
     sptr<FuseReadProvider> provider = new FuseReadProvider({ 1 });
     provider->holdCallbacks_ = true;
@@ -1077,17 +1142,29 @@ HWTEST_F(UdmfServiceImplMockTest, UnloadIfIdle_LateReadCallback_KeepBackendUntil
         ASSERT_EQ(controller.ProviderRead(provider->AsObject(), request, deadline, bytes), -ETIMEDOUT);
     }
     backend_.reset();
-    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
-    EXPECT_TRUE(provider->CompleteNextRead());
-    EXPECT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+    ASSERT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
     EXPECT_EQ(UdmfFuseBackendLoader::GetLoaded(), nullptr);
     backend_ = UdmfFuseBackendLoader::Load();
-    EXPECT_NE(backend_, nullptr);
+    ASSERT_NE(backend_, nullptr);
+
+    UdmfFuseController controller(100);
+    UdmfFuseController::ProviderReadRequest request{ "timeout-session", "timeout-file", 0, 1 };
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    std::vector<uint8_t> bytes;
+    EXPECT_EQ(controller.ProviderRead(provider->AsObject(), request, deadline, bytes), -ETIMEDOUT);
+    EXPECT_EQ(provider->asyncRequestCount_, 1u);
+
+    sptr<FuseReadProvider> healthyProvider = new FuseReadProvider({ 2 });
+    request.sessionId = "healthy-session";
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    EXPECT_EQ(controller.ProviderRead(healthyProvider->AsObject(), request, deadline, bytes), 0);
+    EXPECT_EQ(bytes, (std::vector<uint8_t>{ 2 }));
+    EXPECT_TRUE(provider->CompleteNextRead());
 }
 
 /**
  * @tc.name: ProviderGate_SingleSessionBorrowIdleSlots_ReadConcurrently
- * @tc.desc: Verify one drag session can borrow all idle provider read slots.
+ * @tc.desc: Verify a timed-out callback does not reserve any of the shared read slots.
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -1096,6 +1173,13 @@ HWTEST_F(UdmfServiceImplMockTest, ProviderGate_SingleSessionBorrowIdleSlots_Read
     sptr<FuseReadProvider> provider = new FuseReadProvider({ 1 });
     provider->holdCallbacks_ = true;
     UdmfFuseController controller(100);
+    sptr<FuseReadProvider> timedOutProvider = new FuseReadProvider({ 2 });
+    timedOutProvider->holdCallbacks_ = true;
+    std::vector<uint8_t> timedOutBytes;
+    auto timeout = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+    const UdmfFuseController::ProviderReadRequest timedOutRead{ "timed-out", "file", 0, 1 };
+    ASSERT_EQ(controller.ProviderRead(timedOutProvider->AsObject(), timedOutRead, timeout, timedOutBytes), -ETIMEDOUT);
+
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     std::vector<std::thread> reads;
     for (size_t index = 0; index < 3; ++index) {
@@ -1118,6 +1202,7 @@ HWTEST_F(UdmfServiceImplMockTest, ProviderGate_SingleSessionBorrowIdleSlots_Read
     for (auto &read : reads) {
         read.join();
     }
+    EXPECT_TRUE(timedOutProvider->CompleteNextRead());
 }
 
 /**
@@ -1193,30 +1278,18 @@ HWTEST_F(UdmfServiceImplMockTest, ProviderGate_WaitingSessionGetsFairSlot_AvoidS
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     std::vector<std::thread> activeReads;
     for (size_t index = 0; index < 3; ++index) {
-        activeReads.emplace_back([&controller, &activeProvider, deadline] {
-            std::vector<uint8_t> bytes;
-            EXPECT_EQ(
-                controller.ProviderRead(activeProvider->AsObject(),
-                    UdmfFuseController::ProviderReadRequest{ "active-session", "active-file", 0, 1 }, deadline, bytes),
-                0);
-        });
+        activeReads.push_back(StartProviderRead(controller, activeProvider, { "active-session", "active-file", 0, 1 },
+            deadline));
     }
     EXPECT_TRUE(WaitForAsyncRequests(activeProvider, 3, deadline));
-    std::thread borrowedRead([&controller, &borrowedProvider, deadline] {
-        std::vector<uint8_t> bytes;
-        EXPECT_EQ(
-            controller.ProviderRead(borrowedProvider->AsObject(),
-                UdmfFuseController::ProviderReadRequest{ "active-session", "borrowed-file", 0, 1 }, deadline, bytes),
-            0);
-    });
-    std::thread waitingRead([&controller, &waitingProvider, deadline] {
-        std::vector<uint8_t> bytes;
-        EXPECT_EQ(
-            controller.ProviderRead(waitingProvider->AsObject(),
-                UdmfFuseController::ProviderReadRequest{ "waiting-session", "waiting-file", 0, 1 }, deadline, bytes),
-            0);
-    });
+    auto borrowedRead = StartProviderRead(controller, borrowedProvider, { "active-session", "borrowed-file", 0, 1 },
+        deadline);
+    auto waitingRead = StartProviderRead(controller, waitingProvider, { "waiting-session", "waiting-file", 0, 1 },
+        deadline);
 
+    const auto queueDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    EXPECT_FALSE(WaitForAsyncRequests(waitingProvider, 1, queueDeadline));
+    EXPECT_FALSE(WaitForAsyncRequests(borrowedProvider, 1, queueDeadline));
     EXPECT_TRUE(activeProvider->CompleteNextRead());
     EXPECT_TRUE(WaitForAsyncRequests(waitingProvider, 1, deadline));
     {

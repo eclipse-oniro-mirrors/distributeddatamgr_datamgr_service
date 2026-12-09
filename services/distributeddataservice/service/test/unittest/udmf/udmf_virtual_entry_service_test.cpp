@@ -35,6 +35,7 @@
 #include "udmf_fuse_mount_adapter_mock.h"
 #include "udmf_fuse_session_manager.h"
 #include "udmf_service_impl.h"
+#include "udmf_types_util.h"
 #include "unified_record.h"
 #include "virtual_entry_provider.h"
 
@@ -190,8 +191,9 @@ public:
         BAccessTokenKit::accessTokenkit = token_;
         savedCheckers_ = CheckerManager::GetInstance().checkers_;
         CheckerManager::GetInstance().checkers_["DataChecker"] = &privilege_;
+        ASSERT_NE(UdmfFuseBackendLoader::Load(), nullptr);
         savedExecutor_ = manager_.executor_;
-        manager_.SetExecutor(nullptr);
+        manager_.SetExecutor(executor_);
         savedLifecycleExecutor_ = LifeCycleManager::GetInstance().executors_;
         LifeCycleManager::GetInstance().SetThreadPool(nullptr);
         savedStoreExecutor_ = StoreCache::GetInstance().executorPool_;
@@ -250,6 +252,10 @@ protected:
         }));
         ON_CALL(*store_, Get(_, _)).WillByDefault(Invoke([this](const std::string &, UnifiedData &data) {
             data = storedData_;
+            return E_OK;
+        }));
+        ON_CALL(*store_, GetRuntime(_, _)).WillByDefault(Invoke([this](const std::string &, Runtime &runtime) {
+            runtime = *storedData_.GetRuntime();
             return E_OK;
         }));
         ON_CALL(privilege_, IsValid(_, _))
@@ -338,6 +344,7 @@ protected:
     std::map<std::string, CheckerManager::Checker *> savedCheckers_;
     std::shared_ptr<Store> savedStore_;
     bool hadStore_ = false;
+    std::shared_ptr<ExecutorPool> executor_ = std::make_shared<ExecutorPool>(4, 1);
     std::shared_ptr<ExecutorPool> savedExecutor_;
     std::shared_ptr<ExecutorPool> savedLifecycleExecutor_;
     std::shared_ptr<ExecutorPool> savedStoreExecutor_;
@@ -380,6 +387,41 @@ HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_NullProviderOrInvalid
     entry.size = FILE_BYTES;
     entry.name = "../escape";
     EXPECT_EQ(service_.RegisterVirtualEntry(query_.key, 0, entry, provider_->AsObject()), E_INVALID_PARAMETERS);
+}
+
+/**
+ * @tc.name: RegisterVirtualEntry_RuntimeRemovedDuringRegistration_ReleasePendingSession
+ * @tc.desc: Verify registration reclaims the pending session if the source record expired during registration.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_RuntimeRemovedDuringRegistration_ReleasePendingSession,
+    TestSize.Level0)
+{
+    EXPECT_CALL(*store_, GetRuntime(Eq(query_.key), _)).WillOnce(Return(E_NOT_FOUND));
+    EXPECT_EQ(service_.RegisterVirtualEntry(query_.key, 0, MakeServiceEntry(), provider_->AsObject()), E_NOT_FOUND);
+    UdmfFuseSessionMetadata metadata{};
+    EXPECT_FALSE(manager_.GetMetadata(query_.key, metadata));
+}
+
+/**
+ * @tc.name: RegisterVirtualEntry_RuntimeConsumedDuringRegistration_KeepActiveSession
+ * @tc.desc: Verify that registration cleanup preserves a session already activated by a drop target.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_RuntimeConsumedDuringRegistration_KeepActiveSession,
+    TestSize.Level0)
+{
+    EXPECT_CALL(*store_, GetRuntime(Eq(query_.key), _)).WillOnce(Invoke([this](const std::string &, Runtime &) {
+        std::string uri;
+        EXPECT_EQ(manager_.Activate(query_.key, TARGET_TOKEN, TEST_UID, TEST_UID, uri), 0);
+        return E_NOT_FOUND;
+    }));
+    EXPECT_EQ(service_.RegisterVirtualEntry(query_.key, 0, MakeServiceEntry(), provider_->AsObject()), E_OK);
+    UdmfFuseSessionManager::SessionInfo session;
+    ASSERT_TRUE(manager_.Get(query_.key, session));
+    EXPECT_EQ(session.state, UdmfFuseSessionManager::State::ACTIVE);
 }
 
 /**
@@ -572,6 +614,53 @@ HWTEST_F(
 }
 
 /**
+ * @tc.name: RegisterVirtualEntry_FullQuota_SkipPayloadUntilCapacityReturns
+ * @tc.desc: Verify the real IPC handler checks ownership and quota before decoding the file tree.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_FullQuota_SkipPayloadUntilCapacityReturns,
+    TestSize.Level0)
+{
+    constexpr uint32_t registerCode = static_cast<uint32_t>(UdmfServiceInterfaceCode::REGISTER_VIRTUAL_ENTRY);
+    constexpr uint32_t perSourceLimit = 4;
+    const auto backend = UdmfFuseBackendLoader::GetLoaded();
+    ASSERT_NE(backend, nullptr);
+    const auto entry = MakeServiceEntry();
+    const auto provider = provider_->AsObject();
+    for (uint32_t index = 0; index < perSourceLimit; ++index) {
+        auto key = "quota-session-" + std::to_string(index);
+        ownedKeys_.push_back(key);
+        ASSERT_EQ(backend->registerEntry(key, { TEST_USER, SOURCE_TOKEN, 0 }, entry, provider), 0);
+    }
+
+    for (const auto &[token, expected] : { std::pair{ TARGET_TOKEN, E_NO_PERMISSION },
+        std::pair{ SOURCE_TOKEN, E_ERROR } }) {
+        MessageParcel request;
+        MessageParcel reply;
+        ASSERT_TRUE(request.WriteInterfaceToken(UdmfServiceStub::GetDescriptor()));
+        ASSERT_TRUE(request.WriteString(query_.key));
+        ASSERT_TRUE(request.WriteUint32(0));
+        const auto payloadPosition = request.GetWritePosition();
+        ASSERT_TRUE(request.WriteUint32(0));
+        g_virtualEntryCallingToken = token;
+        EXPECT_EQ(service_.OnRemoteRequest(registerCode, request, reply), E_OK);
+        EXPECT_EQ(reply.ReadInt32(), expected);
+        EXPECT_EQ(request.GetReadPosition(), payloadPosition);
+    }
+
+    ASSERT_TRUE(manager_.Remove("quota-session-0"));
+    MessageParcel request;
+    MessageParcel reply;
+    ASSERT_TRUE(request.WriteInterfaceToken(UdmfServiceStub::GetDescriptor()));
+    ASSERT_TRUE(request.WriteString(query_.key));
+    ASSERT_TRUE(request.WriteUint32(0));
+    ASSERT_TRUE(ITypesUtil::Marshalling(entry, request));
+    ASSERT_TRUE(request.WriteRemoteObject(provider));
+    EXPECT_EQ(service_.OnRemoteRequest(registerCode, request, reply), E_OK);
+    EXPECT_EQ(reply.ReadInt32(), E_OK);
+}
+
+/**
  * @tc.name: RegisterVirtualEntry_DuplicateRegistration_PreserveExistingSession
  * @tc.desc: A second registration fails without replacing the original provider session.
  * @tc.type: FUNC
@@ -671,7 +760,7 @@ HWTEST_F(UdmfVirtualEntryServiceTest, GetData_TargetUserMismatch_DenyCrossUserVi
 
 /**
  * @tc.name: GetData_TargetUserLookupFailed_DenyActivation
- * @tc.desc: The target must remain a valid HAP account after URI authorization succeeds.
+ * @tc.desc: The target must resolve to a HAP user before virtual file activation.
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -701,6 +790,7 @@ HWTEST_F(UdmfVirtualEntryServiceTest, GetData_UriAuthorizationMetadataFailed_Kee
     validInfo.bundleName = SOURCE_BUNDLE;
     validInfo.userID = TEST_USER;
     EXPECT_CALL(*token_, GetHapTokenInfo(SOURCE_TOKEN, _))
+        .WillOnce(DoAll(SetArgReferee<1>(validInfo), Return(RET_SUCCESS)))
         .WillOnce(DoAll(SetArgReferee<1>(validInfo), Return(RET_SUCCESS)))
         .WillOnce(Return(-1));
     UnifiedData result;
@@ -1143,23 +1233,22 @@ HWTEST_F(UdmfVirtualEntryServiceTest, GetData_DirectoryRoot_ReturnDirectoryUriWi
 }
 
 /**
- * @tc.name: OnBind_NoExecutor_KeepVirtualDropAvailableWithoutBackgroundTasks
- * @tc.desc: The new FUSE executor binding permits activation with no executor and preserves read-and-keep behavior.
+ * @tc.name: OnBind_NoExecutor_RejectActivationWithoutMount
+ * @tc.desc: Verify the service reports unavailable activation before mounting when no executor is bound.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(UdmfVirtualEntryServiceTest, OnBind_NoExecutor_KeepVirtualDropAvailableWithoutBackgroundTasks, TestSize.Level0)
+HWTEST_F(UdmfVirtualEntryServiceTest, OnBind_NoExecutor_RejectActivationWithoutMount, TestSize.Level0)
 {
     DistributedData::FeatureSystem::Feature::BindInfo bindInfo{};
     ASSERT_EQ(service_.OnBind(bindInfo), 0);
     ASSERT_EQ(service_.RegisterVirtualEntry(query_.key, 0, MakeServiceEntry(), provider_->AsObject()), E_OK);
     UnifiedData result;
-    EXPECT_EQ(service_.GetData(query_, result), E_OK);
+    EXPECT_EQ(service_.GetData(query_, result), E_FS_ERROR);
     UdmfFuseSessionManager::SessionInfo info;
     ASSERT_TRUE(manager_.Get(query_.key, info));
-    EXPECT_EQ(info.state, UdmfFuseSessionManager::State::ACTIVE);
-    EXPECT_EQ(info.expiryTask, ExecutorPool::INVALID_TASK_ID);
-    EXPECT_EQ(info.cleanupTask, ExecutorPool::INVALID_TASK_ID);
+    EXPECT_EQ(info.state, UdmfFuseSessionManager::State::PENDING_DROP);
+    EXPECT_EQ(UdmfFuseMountAdapterMock::mounts, 0u);
 }
 
 /**
@@ -1171,7 +1260,7 @@ HWTEST_F(UdmfVirtualEntryServiceTest, OnBind_NoExecutor_KeepVirtualDropAvailable
 HWTEST_F(UdmfVirtualEntryServiceTest, GetData_ConsumeVirtualFile_LifecycleAcceptedAndSessionRemainsReadable,
     TestSize.Level0)
 {
-    boundExecutor_ = std::make_shared<ExecutorPool>(1, 1);
+    boundExecutor_ = std::make_shared<ExecutorPool>(3, 1);
     DistributedData::FeatureSystem::Feature::BindInfo bindInfo{};
     bindInfo.executors = boundExecutor_;
     ASSERT_EQ(service_.OnBind(bindInfo), 0);

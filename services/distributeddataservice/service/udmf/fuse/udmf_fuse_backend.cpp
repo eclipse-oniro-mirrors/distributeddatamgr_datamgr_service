@@ -25,6 +25,7 @@ const UdmfFuseBackendHost *g_host = nullptr;
 const UdmfFuseBackend BACKEND{
     [](const UdmfFuseBackendHost &host) { g_host = &host; },
     [] { return UdmfFuseSessionManager::GetInstance().IsIdle(); },
+    [] { UdmfFuseSessionManager::GetInstance().RetryUnmounts(); },
     [](const std::shared_ptr<ExecutorPool> &executor) {
         UdmfFuseSessionManager::GetInstance().SetExecutor(executor);
     },
@@ -35,13 +36,16 @@ const UdmfFuseBackend BACKEND{
     [](const std::string &key, UdmfFuseSessionMetadata &metadata) {
         return UdmfFuseSessionManager::GetInstance().GetMetadata(key, metadata);
     },
-    [](const std::string &key, uint32_t targetTokenId, int32_t targetUid, int32_t targetGid, std::string &uri) {
-        return UdmfFuseSessionManager::GetInstance().Activate(key, targetTokenId, targetUid, targetGid, uri);
+    [](const UdmfFuseActivationRequest &request, std::string &uri) {
+        return UdmfFuseSessionManager::GetInstance().Activate(request, uri);
     },
-    [](const std::string &key) {
-        UdmfFuseSessionManager::GetInstance().Remove(key);
+    [](const std::string &key, UdmfFuseRemovalScope scope) {
+        return UdmfFuseSessionManager::GetInstance().Remove(key, scope);
     },
     DragProxyAuthorization::IsAuthorized,
+    [](const std::string &key, uint32_t sourceTokenId) {
+        return UdmfFuseSessionManager::GetInstance().CheckRegistration(key, sourceTokenId);
+    },
 };
 } // namespace
 
@@ -50,8 +54,8 @@ const UdmfFuseBackendHost &GetUdmfFuseBackendHost()
     return *g_host;
 }
 
-extern "C" __attribute__((visibility("default"))) const UdmfFuseBackend *GetUdmfFuseBackend(uint32_t version)
+extern "C" __attribute__((visibility("default"))) const UdmfFuseBackend *GetUdmfFuseBackend()
 {
-    return version == UDMF_FUSE_BACKEND_VERSION ? &BACKEND : nullptr;
+    return &BACKEND;
 }
 } // namespace OHOS::UDMF

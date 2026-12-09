@@ -26,14 +26,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cinttypes>
-#include <deque>
 #include <limits>
-#include <unordered_set>
+#include <utility>
 
 #include "log_print.h"
 #include "udmf_fuse_session_manager.h"
-#include "virtual_entry_provider.h"
-#include "virtual_entry_provider_proxy.h"
 
 namespace OHOS::UDMF {
 namespace {
@@ -45,12 +42,9 @@ constexpr size_t MAX_CONTROLLER_CACHE_BYTES = 3 * PROVIDER_BLOCK_BYTES;
 constexpr unsigned long FUSE_STAT_BLOCK_BYTES = 4096;
 constexpr unsigned long MAX_FILE_NAME_BYTES = 255;
 constexpr int32_t PROVIDER_READ_MAX_ATTEMPTS = 3;
-constexpr size_t MAX_PROVIDER_READS = 3;
-constexpr size_t MAX_READS_PER_PROVIDER = MAX_PROVIDER_READS;
 // A transient block can be removed when only the map and the current reader own it.
 constexpr long TRANSIENT_BLOCK_OWNER_COUNT = 2;
 constexpr int32_t MAX_FUSE_THREADS = 16;
-constexpr uint32_t PROVIDER_TIMEOUT_THRESHOLD = 3;
 constexpr nfds_t FUSE_POLL_FD_COUNT = 2;
 constexpr int64_t BYTES_PER_BLOCK = 512;
 constexpr int64_t MILLISECONDS_PER_SECOND = 1000;
@@ -64,7 +58,6 @@ constexpr nlink_t FILE_LINK_COUNT = 1;
 constexpr char FUSE_SERVICE_NAME[] = "udmf_fuse";
 constexpr std::chrono::seconds FUSE_INIT_TIMEOUT(3);
 constexpr std::chrono::seconds BLOCK_LOAD_TIMEOUT(30);
-constexpr std::chrono::seconds PROVIDER_CIRCUIT_COOLDOWN(30);
 constexpr std::chrono::milliseconds PROVIDER_RETRY_INTERVAL(50);
 
 bool IsTransientReadError(int32_t status)
@@ -84,6 +77,36 @@ int ToFuseError(int32_t status)
         return -status;
     }
     return EIO;
+}
+
+bool WaitForFuseInput(int fd, int wakeFd, int32_t userId)
+{
+    struct pollfd pollFds[FUSE_POLL_FD_COUNT] = { { fd, POLLIN, 0 }, { wakeFd, POLLIN, 0 } };
+    int ret = 0;
+    do {
+        ret = poll(pollFds, wakeFd >= 0 ? FUSE_POLL_FD_COUNT : 1, -1);
+    } while (ret < 0 && errno == EINTR);
+    if (ret < 0) {
+        int error = errno;
+        ZLOGE("Poll FUSE fd failed, userId:%{public}d errno:%{public}d", userId, error);
+        errno = error;
+        return false;
+    }
+    uint32_t wakeEvents = static_cast<uint32_t>(pollFds[1].revents);
+    if (wakeFd >= 0 && (wakeEvents & static_cast<uint32_t>(POLLIN)) != 0) {
+        errno = EINTR;
+        return false;
+    }
+    uint32_t fuseEvents = static_cast<uint32_t>(pollFds[0].revents);
+    constexpr uint32_t errorEvents =
+        static_cast<uint32_t>(POLLERR) | static_cast<uint32_t>(POLLHUP) | static_cast<uint32_t>(POLLNVAL);
+    if ((fuseEvents & errorEvents) != 0 && (fuseEvents & static_cast<uint32_t>(POLLIN)) == 0) {
+        ZLOGE("Invalid FUSE fd event, userId:%{public}d revents:%{public}d", userId,
+            pollFds[0].revents);
+        errno = EIO;
+        return false;
+    }
+    return true;
 }
 
 class FuseCacheBudget final {
@@ -117,224 +140,8 @@ private:
 
 } // namespace
 
-struct UdmfFuseController::ProviderGate {
-    struct State {
-        sptr<IRemoteObject> provider;
-        size_t inFlight = 0;
-        uint32_t consecutiveTimeouts = 0;
-        std::chrono::steady_clock::time_point openUntil;
-        std::chrono::steady_clock::time_point lastTimeout;
-    };
-
-    struct Waiter {
-        uint64_t ticket = 0;
-        std::string sessionId;
-    };
-
-    int32_t Acquire(const sptr<IRemoteObject> &provider, const std::string &sessionId,
-        const std::chrono::steady_clock::time_point &deadline)
-    {
-        if (provider == nullptr || sessionId.empty()) {
-            return -EPIPE;
-        }
-        std::unique_lock<std::mutex> lock(mutex);
-        const auto *providerKey = provider.GetRefPtr();
-        uint64_t ticket = nextTicket++;
-        waiters.push_back({ ticket, sessionId });
-        do {
-            auto now = std::chrono::steady_clock::now();
-            ClearRecoveredProvidersLocked(now);
-            auto state = states.find(providerKey);
-            if (state != states.end() && state->second.openUntil > now) {
-                RemoveWaiterLocked(ticket);
-                condition.notify_all();
-                return -ETIMEDOUT;
-            }
-            size_t providerInFlight = state == states.end() ? 0 : state->second.inFlight;
-            if (totalInFlight < MAX_PROVIDER_READS && providerInFlight < MAX_READS_PER_PROVIDER &&
-                IsNextWaiterLocked(ticket)) {
-                auto &providerState = states[providerKey];
-                providerState.provider = provider;
-                ++providerState.inFlight;
-                ++sessionInFlight[sessionId];
-                ++totalInFlight;
-                RemoveWaiterLocked(ticket);
-                condition.notify_all();
-                return 0;
-            }
-        } while (condition.wait_until(lock, deadline) != std::cv_status::timeout);
-        RemoveWaiterLocked(ticket);
-        condition.notify_all();
-        return -ETIMEDOUT;
-    }
-
-    void RecordTimeout(const sptr<IRemoteObject> &provider)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = states.find(provider.GetRefPtr());
-        if (it == states.end()) {
-            return;
-        }
-        auto &state = it->second;
-        ++state.consecutiveTimeouts;
-        state.lastTimeout = std::chrono::steady_clock::now();
-        if (state.consecutiveTimeouts >= PROVIDER_TIMEOUT_THRESHOLD) {
-            state.openUntil = std::chrono::steady_clock::now() + PROVIDER_CIRCUIT_COOLDOWN;
-        }
-    }
-
-    void Release(const sptr<IRemoteObject> &provider, const std::string &sessionId, bool responsive)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = states.find(provider.GetRefPtr());
-        if (it == states.end()) {
-            return;
-        }
-        auto &state = it->second;
-        if (state.inFlight > 0) {
-            --state.inFlight;
-            --totalInFlight;
-        }
-        auto session = sessionInFlight.find(sessionId);
-        if (session != sessionInFlight.end()) {
-            if (session->second > 1) {
-                --session->second;
-            } else {
-                sessionInFlight.erase(session);
-            }
-        }
-        if (responsive) {
-            state.consecutiveTimeouts = 0;
-            state.openUntil = {};
-        }
-        if (state.inFlight == 0 && state.consecutiveTimeouts == 0) {
-            states.erase(it);
-        }
-        condition.notify_all();
-    }
-
-    void ClearRecoveredProvidersLocked(const std::chrono::steady_clock::time_point &now)
-    {
-        for (auto it = states.begin(); it != states.end();) {
-            const auto &state = it->second;
-            if (state.inFlight == 0 && state.lastTimeout != std::chrono::steady_clock::time_point{} &&
-                now - state.lastTimeout >= PROVIDER_CIRCUIT_COOLDOWN) {
-                it = states.erase(it);
-                continue;
-            }
-            ++it;
-        }
-    }
-
-    bool IsNextWaiterLocked(uint64_t ticket) const
-    {
-        bool hasUnservedSession = false;
-        for (const auto &waiter : waiters) {
-            if (sessionInFlight.find(waiter.sessionId) == sessionInFlight.end()) {
-                hasUnservedSession = true;
-                break;
-            }
-        }
-        for (const auto &waiter : waiters) {
-            bool sessionHasSlot = sessionInFlight.find(waiter.sessionId) != sessionInFlight.end();
-            if (hasUnservedSession && sessionHasSlot) {
-                continue;
-            }
-            return waiter.ticket == ticket;
-        }
-        return false;
-    }
-
-    void RemoveWaiterLocked(uint64_t ticket)
-    {
-        auto waiter = std::find_if(
-            waiters.begin(), waiters.end(), [ticket](const Waiter &item) { return item.ticket == ticket; });
-        if (waiter != waiters.end()) {
-            waiters.erase(waiter);
-        }
-    }
-
-    std::mutex mutex;
-    std::condition_variable condition;
-    size_t totalInFlight = 0;
-    uint64_t nextTicket = 0;
-    std::unordered_map<const IRemoteObject *, State> states;
-    std::unordered_map<std::string, size_t> sessionInFlight;
-    std::deque<Waiter> waiters;
-};
-
-class UdmfFuseController::ProviderReadCallback final {
-public:
-    struct Result {
-        std::mutex mutex;
-        std::condition_variable condition;
-        bool done = false;
-        bool timedOut = false;
-        int32_t status = -EIO;
-        std::vector<uint8_t> bytes;
-    };
-
-    ProviderReadCallback(std::shared_ptr<Result> result, std::shared_ptr<ProviderGate> gate,
-        sptr<IRemoteObject> provider, std::string sessionId, size_t maxLength)
-        : result_(std::move(result)), gate_(std::move(gate)), provider_(provider), sessionId_(std::move(sessionId)),
-          maxLength_(maxLength)
-    {
-    }
-
-    ~ProviderReadCallback()
-    {
-        Release(false);
-    }
-
-    int32_t OnResult(int32_t status, const std::vector<uint8_t> &data)
-    {
-        bool responsive = false;
-        {
-            std::lock_guard<std::mutex> lock(result_->mutex);
-            if (result_->done) {
-                return 0;
-            }
-            result_->done = true;
-            responsive = !result_->timedOut;
-            if (responsive) {
-                result_->status = data.size() > maxLength_ ? -EIO : status;
-                if (result_->status == 0) {
-                    result_->bytes = data;
-                }
-            }
-        }
-        Release(responsive);
-        result_->condition.notify_all();
-        return 0;
-    }
-
-    void RecordTimeout()
-    {
-        gate_->RecordTimeout(provider_);
-    }
-
-private:
-    void Release(bool responsive)
-    {
-        bool expected = false;
-        if (released_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            gate_->Release(provider_, sessionId_, responsive);
-        }
-    }
-
-    const std::shared_ptr<Result> result_;
-    const std::shared_ptr<ProviderGate> gate_;
-    const sptr<IRemoteObject> provider_;
-    const std::string sessionId_;
-    const size_t maxLength_ = 0;
-    std::atomic<bool> released_{ false };
-};
-
 UdmfFuseController::UdmfFuseController(int32_t userId) : userId_(userId)
 {
-    static std::shared_ptr<ProviderGate> globalProviderGate = std::make_shared<ProviderGate>();
-    providerGate_ = globalProviderGate;
-    VirtualEntryProviderProxy::EnsureRegistered();
 }
 
 UdmfFuseController::~UdmfFuseController()
@@ -382,16 +189,21 @@ int32_t UdmfFuseController::CreateFuseSession(int fuseFd, struct fuse_session *&
     return ret;
 }
 
-int32_t UdmfFuseController::Start(int fuseFd)
+int32_t UdmfFuseController::Start(int fuseFd, const std::shared_ptr<ExecutorPool> &executor)
 {
     if (fuseFd < 0) {
         return -EBADF;
     }
+    if (executor == nullptr) {
+        (void)close(fuseFd);
+        return -ENODEV;
+    }
     constexpr uint32_t wakeFlags = static_cast<uint32_t>(EFD_CLOEXEC) | static_cast<uint32_t>(EFD_NONBLOCK);
     int wakeFd = eventfd(0, static_cast<int>(wakeFlags));
     if (wakeFd < 0) {
+        int error = errno;
         (void)close(fuseFd);
-        return -errno;
+        return -error;
     }
     struct fuse_session *session = nullptr;
     int32_t ret = CreateFuseSession(fuseFd, session);
@@ -404,23 +216,40 @@ int32_t UdmfFuseController::Start(int fuseFd)
     if (ret != 0) {
         return ret;
     }
-    loopThread_ = std::thread(&UdmfFuseController::LoopMain, this);
-    int32_t startResult = 0;
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
-        bool initialized =
-            loopCondition_.wait_for(lock, FUSE_INIT_TIMEOUT, [this] { return loopState_ != LoopState::STARTING; });
-        if (!initialized) {
-            startResult = -ETIMEDOUT;
-        } else if (loopState_ != LoopState::INITIALIZED) {
-            startResult = loopResult_ == 0 ? -EIO : loopResult_;
+    ExecutorPool::TaskId taskId = ExecutorPool::INVALID_TASK_ID;
+    ret = StartLoop(*executor, taskId);
+    if (ret != 0) {
+        if (taskId != ExecutorPool::INVALID_TASK_ID) {
+            (void)GetUdmfFuseBackendHost().removeTask(*executor, taskId);
         }
-    }
-    if (startResult != 0) {
-        ZLOGE("Start UDMF FUSE loop failed, userId:%{public}d ret:%{public}d", userId_, startResult);
+        ZLOGE("Start UDMF FUSE loop failed, userId:%{public}d ret:%{public}d", userId_, ret);
         Stop();
     }
-    return startResult;
+    return ret;
+}
+
+int32_t UdmfFuseController::StartLoop(ExecutorPool &executor, ExecutorPool::TaskId &taskId)
+{
+    loopTask_ = std::make_shared<LoopTask>();
+    loopTask_->controller = this;
+    taskId = GetUdmfFuseBackendHost().schedule(executor, ExecutorPool::INVALID_DELAY, [task = loopTask_] {
+        std::lock_guard<std::mutex> lock(task->mutex);
+        if (task->controller != nullptr) {
+            task->controller->LoopMain();
+        }
+    });
+    if (taskId == ExecutorPool::INVALID_TASK_ID) {
+        return -EAGAIN;
+    }
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!loopCondition_.wait_for(lock, FUSE_INIT_TIMEOUT, [this] { return loopState_ != LoopState::STARTING; })) {
+        return -ETIMEDOUT;
+    }
+    if (loopState_ != LoopState::INITIALIZED) {
+        return loopResult_ == 0 ? -EIO : loopResult_;
+    }
+    return 0;
 }
 
 int32_t UdmfFuseController::InitializeSession(struct fuse_session *session, int wakeFd)
@@ -431,7 +260,7 @@ int32_t UdmfFuseController::InitializeSession(struct fuse_session *session, int 
         (void)close(wakeFd);
         return -EALREADY;
     }
-    Node root;
+    TreeNode root;
     root.inode = FUSE_ROOT_ID;
     root.parent = FUSE_ROOT_ID;
     root.synthetic = true;
@@ -443,6 +272,12 @@ int32_t UdmfFuseController::InitializeSession(struct fuse_session *session, int 
     loopState_ = LoopState::STARTING;
     loopResult_ = 0;
     return 0;
+}
+
+bool UdmfFuseController::HasFailed() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loopState_ == LoopState::FAILED;
 }
 
 void UdmfFuseController::Stop()
@@ -457,14 +292,12 @@ void UdmfFuseController::Stop()
     }
     if (session == nullptr) {
         std::lock_guard<std::mutex> lock(mutex_);
-        ClearBlocksLocked();
+        RemoveBlocksLocked();
         return;
     }
     fuse_session_exit(session);
     WakeLoop();
-    if (loopThread_.joinable()) {
-        loopThread_.join();
-    }
+    StopLoop();
     fuse_session_destroy(session);
     int wakeFd = -1;
     {
@@ -472,7 +305,7 @@ void UdmfFuseController::Stop()
         fuseSession_ = nullptr;
         wakeFd = wakeFd_;
         wakeFd_ = -1;
-        ClearBlocksLocked();
+        RemoveBlocksLocked();
         sessions_.clear();
         nodes_.clear();
         loopState_ = LoopState::IDLE;
@@ -480,6 +313,16 @@ void UdmfFuseController::Stop()
     }
     if (wakeFd >= 0) {
         (void)close(wakeFd);
+    }
+}
+
+void UdmfFuseController::StopLoop()
+{
+    if (auto task = std::move(loopTask_); task != nullptr) {
+        // A running task holds this lock until the woken FUSE loop exits.
+        // A task that was already dequeued observes the cleared controller.
+        std::lock_guard<std::mutex> lock(task->mutex);
+        task->controller = nullptr;
     }
 }
 
@@ -494,12 +337,11 @@ int32_t UdmfFuseController::AddTreeLocked(
         return -EEXIST;
     }
     inode = nextInode_.fetch_add(1, std::memory_order_relaxed);
-    Node node;
+    TreeNode node;
     node.inode = inode;
     node.parent = parent;
     node.sessionId = session.sessionId;
-    node.entry = entry;
-    node.entry.subItems.clear();
+    node.entry = { entry.id, entry.name, entry.type, entry.modifyTime, entry.size };
     if (entry.type == VirtualEntryType::DIRECTORY) {
         node.children.reserve(entry.subItems.size());
         node.childrenByName.reserve(entry.subItems.size());
@@ -509,10 +351,9 @@ int32_t UdmfFuseController::AddTreeLocked(
     // unordered_map::emplace may rehash and invalidate parentIt.
     parentIt->second.children.push_back(inode);
     parentIt->second.childrenByName.emplace(entry.name, inode);
-    nodes_.emplace(inode, node);
+    nodes_.emplace(inode, std::move(node));
     session.nodes.push_back(inode);
     if (entry.type == VirtualEntryType::FILE) {
-        session.fileIds.push_back(entry.id);
         return 0;
     }
     for (const auto &child : entry.subItems) {
@@ -528,7 +369,7 @@ int32_t UdmfFuseController::AddTreeLocked(
 int32_t UdmfFuseController::AddSession(const SessionOptions &options, std::string &relativePath)
 {
     if (options.sessionId.empty() || options.alias.empty() || options.provider == nullptr ||
-        !options.root.HasValidFileSizes()) {
+        options.root == nullptr || !options.root->HasValidFileSizes()) {
         return -EINVAL;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -538,7 +379,6 @@ int32_t UdmfFuseController::AddSession(const SessionOptions &options, std::strin
     }
     Session session;
     session.sessionId = options.sessionId;
-    session.alias = options.alias;
     session.provider = options.provider;
     session.targetUid = options.targetUid;
     session.targetGid = options.targetGid;
@@ -549,69 +389,62 @@ int32_t UdmfFuseController::AddSession(const SessionOptions &options, std::strin
     int32_t ret = AddTreeLocked(FUSE_ROOT_ID, aliasEntry, session, aliasInode);
     if (ret == 0) {
         fuse_ino_t rootInode = 0;
-        ret = AddTreeLocked(aliasInode, options.root, session, rootInode);
+        ret = AddTreeLocked(aliasInode, *options.root, session, rootInode);
     }
     if (ret != 0) {
-        for (auto inode : session.nodes) {
-            nodes_.erase(inode);
-        }
-        auto rootNode = nodes_.find(FUSE_ROOT_ID);
-        if (rootNode != nodes_.end()) {
-            rootNode->second.children.erase(
-                std::remove(rootNode->second.children.begin(), rootNode->second.children.end(), aliasInode),
-                rootNode->second.children.end());
-            auto alias = rootNode->second.childrenByName.find(options.alias);
-            if (alias != rootNode->second.childrenByName.end() && alias->second == aliasInode) {
-                rootNode->second.childrenByName.erase(alias);
-            }
-        }
+        RemoveTreeLocked(session);
         return ret;
     }
     sessions_.emplace(options.sessionId, std::move(session));
-    relativePath = options.alias + "/" + options.root.name;
+    relativePath = options.alias + "/" + options.root->name;
     return 0;
 }
 
 void UdmfFuseController::RemoveSession(const std::string &sessionId)
 {
-    sptr<IRemoteObject> provider;
     std::vector<std::string> fileIds;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto session = sessions_.find(sessionId);
-        if (session == sessions_.end()) {
-            return;
-        }
-        provider = session->second.provider;
-        fileIds = session->second.fileIds;
-        RemoveBlocksLocked(session->second.nodes);
-        for (auto inode : session->second.nodes) {
-            RemoveNodeLocked(inode);
-        }
-        sessions_.erase(session);
-    }
-    // Cancel is best-effort. The provider side has its own timeout and will
-    // reject late completions after the session disappears.
-    ProviderCancel(provider, fileIds);
+    auto provider = DetachSession(sessionId, &fileIds);
+    GetUdmfFuseBackendHost().cancelProvider(provider, fileIds);
 }
 
-void UdmfFuseController::RemoveNodeLocked(fuse_ino_t inode)
+sptr<IRemoteObject> UdmfFuseController::DetachSession(const std::string &sessionId, std::vector<std::string> *fileIds)
 {
-    auto node = nodes_.find(inode);
-    if (node == nodes_.end()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto session = sessions_.find(sessionId);
+    if (session == sessions_.end()) {
+        return nullptr;
+    }
+    auto provider = session->second.provider;
+    RemoveBlocksLocked(&sessionId);
+    RemoveTreeLocked(session->second, fileIds);
+    sessions_.erase(session);
+    return provider;
+}
+
+void UdmfFuseController::RemoveTreeLocked(const Session &session, std::vector<std::string> *fileIds)
+{
+    if (session.nodes.empty()) {
         return;
     }
-    auto parent = nodes_.find(node->second.parent);
-    if (parent != nodes_.end()) {
-        parent->second.children.erase(
-            std::remove(parent->second.children.begin(), parent->second.children.end(), inode),
-            parent->second.children.end());
-        auto child = parent->second.childrenByName.find(node->second.entry.name);
-        if (child != parent->second.childrenByName.end() && child->second == inode) {
-            parent->second.childrenByName.erase(child);
-        }
+    // Only the alias is linked from outside this session's tree.
+    auto aliasInode = session.nodes.front();
+    auto alias = nodes_.find(aliasInode);
+    auto root = nodes_.find(FUSE_ROOT_ID);
+    if (alias != nodes_.end() && root != nodes_.end()) {
+        auto &children = root->second.children;
+        children.erase(std::remove(children.begin(), children.end(), aliasInode), children.end());
+        root->second.childrenByName.erase(alias->second.entry.name);
     }
-    nodes_.erase(node);
+    for (auto inode : session.nodes) {
+        auto node = nodes_.find(inode);
+        if (node == nodes_.end()) {
+            continue;
+        }
+        if (fileIds != nullptr && node->second.entry.type == VirtualEntryType::FILE) {
+            fileIds->push_back(std::move(node->second.entry.id));
+        }
+        nodes_.erase(node);
+    }
 }
 
 bool UdmfFuseController::IsAllowed(fuse_req_t req, const Node &node) const
@@ -979,9 +812,14 @@ std::vector<UdmfFuseController::Node> UdmfFuseController::GetDirectoryEntries(fu
     entries.push_back(dotdot);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto childInode : directory.children) {
+        auto node = nodes_.find(directory.inode);
+        if (directory.inode == FUSE_ROOT_ID || node == nodes_.end()) {
+            return entries;
+        }
+        entries.reserve(entries.size() + node->second.children.size());
+        for (auto childInode : node->second.children) {
             auto child = nodes_.find(childInode);
-            if (directory.inode != FUSE_ROOT_ID && child != nodes_.end() && IsAllowed(req, child->second)) {
+            if (child != nodes_.end() && IsAllowed(req, child->second)) {
                 entries.push_back(child->second);
             }
         }
@@ -1166,35 +1004,7 @@ int32_t UdmfFuseController::ProviderRead(const sptr<IRemoteObject> &provider, co
     if (provider == nullptr || request.length < 0 || static_cast<size_t>(request.length) > PROVIDER_BLOCK_BYTES) {
         return -EINVAL;
     }
-    int32_t ret = providerGate_->Acquire(provider, request.sessionId, deadline);
-    if (ret != 0) {
-        ZLOGW(
-            "Acquire virtual entry provider read slot failed, length:%{public}d, ret:%{public}d", request.length, ret);
-        return ret;
-    }
-    auto result = std::make_shared<ProviderReadCallback::Result>();
-    auto callback = std::make_shared<ProviderReadCallback>(
-        result, providerGate_, provider, request.sessionId, static_cast<size_t>(request.length));
-    auto remoteCallback = GetUdmfFuseBackendHost().makeReadCallback(
-        [callback](int32_t status, const std::vector<uint8_t> &data) { return callback->OnResult(status, data); });
-    if (remoteCallback == nullptr) {
-        return -ENOMEM;
-    }
-    VirtualEntryProviderProxy providerProxy(provider);
-    ret = providerProxy.ReadAsync(request.id, request.offset, request.length, remoteCallback);
-    if (ret != 0) {
-        return ret;
-    }
-    std::unique_lock<std::mutex> lock(result->mutex);
-    if (!result->condition.wait_until(lock, deadline, [&result] { return result->done; })) {
-        result->timedOut = true;
-        callback->RecordTimeout();
-        ZLOGW("Virtual entry provider read timed out, offset:%{public}" PRId64 ", length:%{public}d", request.offset,
-            request.length);
-        return -ETIMEDOUT;
-    }
-    bytes = std::move(result->bytes);
-    return result->status;
+    return GetUdmfFuseBackendHost().readProvider(provider, request, deadline, bytes);
 }
 
 int32_t UdmfFuseController::GetOrLoadBlock(
@@ -1223,6 +1033,9 @@ int32_t UdmfFuseController::PrepareBlock(
 {
     {
         std::unique_lock<std::mutex> lock(mutex_);
+        if (nodes_.find(key.inode) == nodes_.end()) {
+            return -ESTALE;
+        }
         auto it = blocks_.find(key);
         if (it == blocks_.end()) {
             block = std::make_shared<BlockEntry>();
@@ -1389,13 +1202,15 @@ void UdmfFuseController::ReleaseTransientBlock(const BlockKey &key, const std::s
     }
 }
 
-void UdmfFuseController::RemoveBlocksLocked(const std::vector<fuse_ino_t> &inodes)
+void UdmfFuseController::RemoveBlocksLocked(const std::string *sessionId)
 {
-    std::unordered_set<fuse_ino_t> removed(inodes.begin(), inodes.end());
     for (auto it = blocks_.begin(); it != blocks_.end();) {
-        if (removed.find(it->first.inode) == removed.end()) {
-            ++it;
-            continue;
+        if (sessionId != nullptr) {
+            auto node = nodes_.find(it->first.inode);
+            if (node == nodes_.end() || node->second.sessionId != *sessionId) {
+                ++it;
+                continue;
+            }
         }
         auto &entry = it->second;
         if (entry->state == BlockState::READY && entry->cacheReserved) {
@@ -1409,38 +1224,15 @@ void UdmfFuseController::RemoveBlocksLocked(const std::vector<fuse_ino_t> &inode
     }
 }
 
-void UdmfFuseController::ClearBlocksLocked()
-{
-    for (auto &[key, entry] : blocks_) {
-        (void)key;
-        if (entry->state == BlockState::READY && entry->cacheReserved) {
-            FuseCacheBudget::GetInstance().Release(entry->data.size());
-        }
-        entry->state = BlockState::CANCELED;
-        entry->status = -ECANCELED;
-        entry->condition.notify_all();
-    }
-    blocks_.clear();
-    cachedBytes_ = 0;
-}
-
-void UdmfFuseController::ProviderCancel(const sptr<IRemoteObject> &provider, const std::vector<std::string> &ids)
-{
-    auto virtualProvider = iface_cast<IVirtualEntryProvider>(provider);
-    if (virtualProvider != nullptr && !ids.empty()) {
-        (void)virtualProvider->Cancel(ids);
-    }
-}
-
 void UdmfFuseController::LoopMain()
 {
     struct fuse_session *session = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (loopState_ != LoopState::STARTING) {
+            return;
+        }
         session = fuseSession_;
-    }
-    if (session == nullptr) {
-        return;
     }
     ZLOGI("Start UDMF FUSE loop, userId:%{public}d", userId_);
     struct fuse_loop_config *config = fuse_loop_cfg_create();
@@ -1498,34 +1290,16 @@ ssize_t UdmfFuseController::ReadFuseFd(int fd, void *buf, size_t len, void *user
         wakeFd = controller->wakeFd_;
     }
     for (int32_t retry = 0; retry < FUSE_EMPTY_READ_RETRY_LIMIT; ++retry) {
-        struct pollfd pollFds[FUSE_POLL_FD_COUNT] = { { fd, POLLIN, 0 }, { wakeFd, POLLIN, 0 } };
-        int ret = 0;
-        do {
-            ret = poll(pollFds, wakeFd >= 0 ? FUSE_POLL_FD_COUNT : 1, -1);
-        } while (ret < 0 && errno == EINTR);
-        if (ret < 0) {
-            ZLOGE("Poll FUSE fd failed, userId:%{public}d errno:%{public}d", controller->userId_, errno);
-            return -1;
-        }
-        uint32_t wakeEvents = static_cast<uint32_t>(pollFds[1].revents);
-        if (wakeFd >= 0 && (wakeEvents & static_cast<uint32_t>(POLLIN)) != 0) {
-            errno = EINTR;
-            return -1;
-        }
-        uint32_t fuseEvents = static_cast<uint32_t>(pollFds[0].revents);
-        constexpr uint32_t errorEvents =
-            static_cast<uint32_t>(POLLERR) | static_cast<uint32_t>(POLLHUP) | static_cast<uint32_t>(POLLNVAL);
-        if ((fuseEvents & errorEvents) != 0 && (fuseEvents & static_cast<uint32_t>(POLLIN)) == 0) {
-            ZLOGE("Invalid FUSE fd event, userId:%{public}d revents:%{public}d", controller->userId_,
-                pollFds[0].revents);
-            errno = EIO;
+        if (!WaitForFuseInput(fd, wakeFd, controller->userId_)) {
             return -1;
         }
         ssize_t bytesRead = read(fd, buf, len);
+        if (bytesRead < 0 && errno != EINTR) {
+            int error = errno;
+            ZLOGE("Read FUSE fd failed, userId:%{public}d errno:%{public}d", controller->userId_, error);
+            errno = error;
+        }
         if (bytesRead != 0) {
-            if (bytesRead < 0 && errno != EINTR) {
-                ZLOGE("Read FUSE fd failed, userId:%{public}d errno:%{public}d", controller->userId_, errno);
-            }
             return bytesRead;
         }
         // A zero result makes the libfuse worker exit without terminating the
@@ -1542,7 +1316,9 @@ ssize_t UdmfFuseController::WriteFuseFd(int fd, struct iovec *iov, int count, vo
     auto *controller = static_cast<UdmfFuseController *>(userdata);
     ssize_t bytesWritten = writev(fd, iov, count);
     if (bytesWritten < 0 && controller != nullptr) {
-        ZLOGE("Write FUSE fd failed, userId:%{public}d errno:%{public}d", controller->userId_, errno);
+        int error = errno;
+        ZLOGE("Write FUSE fd failed, userId:%{public}d errno:%{public}d", controller->userId_, error);
+        errno = error;
     }
     return bytesWritten;
 }

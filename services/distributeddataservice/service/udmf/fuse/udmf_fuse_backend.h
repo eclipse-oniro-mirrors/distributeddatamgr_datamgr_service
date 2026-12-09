@@ -24,10 +24,10 @@
 
 #include "executor_pool.h"
 #include "iremote_object.h"
+#include "udmf_fuse_provider_reader.h"
 #include "virtual_entry.h"
 
 namespace OHOS::UDMF {
-inline constexpr uint32_t UDMF_FUSE_BACKEND_VERSION = 3;
 inline constexpr char UDMF_FUSE_BACKEND_LIBRARY[] = "libudmf_fuse_backend.z.so";
 inline constexpr char UDMF_FUSE_BACKEND_ENTRY[] = "GetUdmfFuseBackend";
 
@@ -37,33 +37,48 @@ struct UdmfFuseSessionMetadata {
     uint32_t recordIndex;
 };
 
-struct UdmfFuseBackendHost {
-    using ReadHandler = std::function<int32_t(int32_t, const std::vector<uint8_t> &)>;
+enum class UdmfFuseRemovalScope : uint8_t {
+    ANY,
+    PENDING_ONLY,
+};
 
+struct UdmfFuseActivationRequest {
+    const std::string &sessionId;
+    uint32_t targetTokenId;
+    int32_t targetUid;
+    int32_t targetGid;
+    // Invoked synchronously after activation, with the session mutex released.
+    std::function<bool()> authorizeUris;
+};
+
+struct UdmfFuseBackendHost {
     std::function<ExecutorPool::TaskId(ExecutorPool &, ExecutorPool::Duration, ExecutorPool::Task)> schedule;
     bool (*removeTask)(ExecutorPool &executor, ExecutorPool::TaskId taskId);
     std::function<sptr<IRemoteObject::DeathRecipient>(ExecutorPool::Task)> makeDeathRecipient;
-    std::function<sptr<IRemoteObject>(ReadHandler)> makeReadCallback;
+    decltype(&ReadUdmfFuseProvider) readProvider;
+    decltype(&CancelUdmfFuseProvider) cancelProvider;
 };
 
 // Internal ABI. The host and backend are built and installed together.
 struct UdmfFuseBackend {
     void (*setHost)(const UdmfFuseBackendHost &host);
     bool (*isIdle)();
+    void (*retryUnmounts)();
     void (*setExecutor)(const std::shared_ptr<ExecutorPool> &executor);
-    // Returns a UDMF status code.
+    // Returns 0 or a negative errno.
     int32_t (*registerEntry)(const std::string &key, const UdmfFuseSessionMetadata &metadata,
         const VirtualEntry &entry, const sptr<IRemoteObject> &provider);
     bool (*getMetadata)(const std::string &key, UdmfFuseSessionMetadata &metadata);
-    int32_t (*activate)(const std::string &key, uint32_t targetTokenId, int32_t targetUid,
-        int32_t targetGid, std::string &uri);
-    void (*remove)(const std::string &key);
+    int32_t (*activate)(const UdmfFuseActivationRequest &request, std::string &uri);
+    bool (*remove)(const std::string &key, UdmfFuseRemovalScope scope);
     bool (*isProxyAuthorized)(uint32_t requesterTokenId, const std::vector<uint32_t> &authorizedTokenIds);
+    // Preflight only. Register rechecks quota while publishing the session.
+    int32_t (*checkRegistration)(const std::string &key, uint32_t sourceTokenId);
 };
 
 const UdmfFuseBackendHost &GetUdmfFuseBackendHost();
 
-extern "C" const UdmfFuseBackend *GetUdmfFuseBackend(uint32_t version);
+extern "C" const UdmfFuseBackend *GetUdmfFuseBackend();
 } // namespace OHOS::UDMF
 
 #endif // UDMF_FUSE_BACKEND_H

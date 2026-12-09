@@ -82,6 +82,21 @@ private:
         std::string uri;
     };
 
+    struct UriGrantInfo {
+        std::map<unsigned int, std::vector<Uri>> uris;
+        std::string bundleName;
+        uint32_t sourceTokenId = 0;
+        bool isLocal = false;
+        bool required = false;
+    };
+
+    struct VirtualRegistrationContext {
+        std::shared_ptr<Store> store;
+        int32_t userId = -1;
+        uint32_t sourceTokenId = 0;
+        uint32_t recordIndex = 0;
+    };
+
     struct VirtualActivationContext {
         uint32_t recordIndex = 0;
         int32_t userId = -1;
@@ -97,12 +112,20 @@ private:
     int32_t RetrieveData(const QueryOption &query, UnifiedData &unifiedData);
     int32_t LoadDragData(
         const QueryOption &query, UnifiedKey &key, UnifiedData &unifiedData, std::shared_ptr<Runtime> &runtime);
+    std::optional<int32_t> RegisterVirtualEntryFromParcel(
+        const std::string &key, uint32_t recordIndex, MessageParcel &data) override;
+    int32_t PrepareVirtualEntryRegistration(
+        const std::string &key, uint32_t recordIndex, VirtualRegistrationContext &context);
+    int32_t PublishVirtualEntry(const std::string &key, const VirtualRegistrationContext &context,
+        const VirtualEntry &entry, const sptr<IRemoteObject> &provider);
     int32_t ProcessVirtualData(const QueryOption &query, UnifiedKey &key, const std::shared_ptr<Runtime> &runtime,
         UnifiedData &unifiedData, VirtualDataResult &result);
     int32_t ActivateVirtualData(
         const QueryOption &query, const UnifiedData &data, const VirtualActivationContext &context, std::string &uri);
     int32_t QueryDataCommon(const QueryOption &query, std::vector<UnifiedData> &dataSet, std::shared_ptr<Store> &store);
     int32_t ProcessUri(const QueryOption &query, UnifiedData &unifiedData);
+    int32_t PrepareUriGrant(const QueryOption &query, UnifiedData &data, UriGrantInfo &info);
+    int32_t GrantPreparedUris(const QueryOption &query, const UriGrantInfo &info);
     bool IsPermissionInCache(const QueryOption &query);
     bool IsReadAndKeep(const std::vector<Privilege> &privileges, const QueryOption &query);
     int32_t ProcessCrossDeviceData(

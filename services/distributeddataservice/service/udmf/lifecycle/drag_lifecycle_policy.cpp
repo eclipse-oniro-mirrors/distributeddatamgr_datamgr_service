@@ -56,7 +56,7 @@ Status DragLifeCyclePolicy::OnTimeout(const std::string &intention)
         std::string unifiedKey = runtimeKey.GetUnifiedKey();
         DelayDataPrepareContainer::GetInstance().Remove(unifiedKey);
         if (backend != nullptr) {
-            backend->remove(unifiedKey);
+            backend->remove(unifiedKey, UdmfFuseRemovalScope::ANY);
         }
         LifeCycleManager::GetInstance().EraseUdkey(runtime.key.key, runtime.tokenId);
     }

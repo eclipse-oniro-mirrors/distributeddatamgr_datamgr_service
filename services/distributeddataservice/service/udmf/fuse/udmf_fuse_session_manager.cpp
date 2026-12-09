@@ -15,15 +15,18 @@
 
 #include "udmf_fuse_session_manager.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <iterator>
 #include <new>
 #include <unordered_set>
 #include <utility>
 
 #include "drag_proxy_authorization.h"
-#include "error_code.h"
 #include "log_print.h"
+#include "sandbox_helper.h"
+#include "thread/thread_manager.h"
 #include "udmf_fuse_controller.h"
 #include "udmf_fuse_mount_adapter.h"
 #include "utils/crypto.h"
@@ -38,6 +41,7 @@ constexpr char UDMF_FUSE_APP_MOUNT_POINT[] = "/data/service/el2/udmf_fuse/files"
 constexpr std::chrono::hours ACTIVE_SESSION_LEASE(24);
 constexpr std::chrono::seconds INITIAL_OPEN_TIMEOUT(30);
 constexpr std::chrono::seconds IDLE_SESSION_TIMEOUT(5);
+constexpr std::chrono::seconds DRAINING_GRACE_PERIOD(30);
 constexpr size_t MAX_ENTRY_ID_BYTES = 1024;
 constexpr size_t MAX_NAME_BYTES = 255;
 constexpr uint32_t MAX_ENTRY_DEPTH = 64;
@@ -45,6 +49,7 @@ constexpr uint32_t MAX_ENTRY_COUNT = 4096;
 constexpr uint32_t MAX_PENDING_SESSIONS = 8;
 constexpr uint32_t MAX_PENDING_SESSIONS_PER_SOURCE = 4;
 constexpr uint32_t MAX_ACTIVE_SESSIONS = 3;
+constexpr uint32_t RESERVED_EXECUTOR_THREADS = 2;
 constexpr uint32_t MAX_ACTIVE_SESSIONS_PER_SOURCE = 2;
 constexpr int32_t ALIAS_LENGTH = 32;
 constexpr int32_t ALIAS_MINIMUM = 'a';
@@ -64,6 +69,12 @@ std::string GenerateAlias()
 {
     auto random = DistributedData::Crypto::Random(ALIAS_LENGTH, ALIAS_MINIMUM, ALIAS_MAXIMUM);
     return random.size() == static_cast<size_t>(ALIAS_LENGTH) ? std::string(random.begin(), random.end()) : "";
+}
+
+std::string BuildAppUri(const std::string &relativePath)
+{
+    return "file://" + UdmfFuseSessionManager::GetAppMountPoint() + "/" +
+        AppFileService::SandboxHelper::Encode(relativePath);
 }
 
 bool IsValidEntry(const VirtualEntry &entry, uint32_t depth, uint32_t &count)
@@ -108,7 +119,34 @@ void UdmfFuseSessionManager::SetExecutor(const std::shared_ptr<ExecutorPool> &ex
 bool UdmfFuseSessionManager::IsIdle() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return sessions_.empty() && controllers_.empty();
+    return sessions_.empty() && controllers_.empty() && pendingUnmounts_.empty() && mountingUserCount_ == 0;
+}
+
+void UdmfFuseSessionManager::RetryUnmounts()
+{
+    std::set<int32_t> userIds;
+    std::vector<RemovedSession> expired;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto now = std::chrono::steady_clock::now();
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            auto current = it++;
+            const auto &session = current->second;
+            if (session.state == State::DRAINING && session.drainDeadline <= now) {
+                expired.push_back(RemoveSessionLocked(current));
+            }
+        }
+        userIds = pendingUnmounts_;
+        for (const auto &[userId, controller] : controllers_) {
+            userIds.insert(userId);
+        }
+    }
+    for (const auto &session : expired) {
+        FinishRemoval(session);
+    }
+    for (int32_t userId : userIds) {
+        TryUnmountUser(userId);
+    }
 }
 
 int32_t UdmfFuseSessionManager::Register(const std::string &sessionId, const SessionInfo &session)
@@ -120,7 +158,7 @@ int32_t UdmfFuseSessionManager::Register(const std::string &sessionId, const Udm
     const VirtualEntry &entry, const sptr<IRemoteObject> &provider)
 {
     if (!IsValid(entry)) {
-        return E_INVALID_PARAMETERS;
+        return -EINVAL;
     }
     static std::atomic<uint64_t> generation{ 1 };
     SessionInfo session;
@@ -130,7 +168,7 @@ int32_t UdmfFuseSessionManager::Register(const std::string &sessionId, const Udm
     session.generation = generation.fetch_add(1, std::memory_order_relaxed);
     session.root = entry;
     session.provider = provider;
-    return RegisterValidated(sessionId, std::move(session)) == 0 ? E_OK : E_ERROR;
+    return RegisterValidated(sessionId, std::move(session));
 }
 
 int32_t UdmfFuseSessionManager::RegisterValidated(const std::string &sessionId, SessionInfo session)
@@ -149,16 +187,9 @@ int32_t UdmfFuseSessionManager::RegisterValidated(const std::string &sessionId, 
     session.deathRecipient = recipient;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (sessions_.find(sessionId) != sessions_.end()) {
-            return -EEXIST;
-        }
-        auto sourceCount = pendingSourceSessionCounts_.find(sourceTokenId);
-        if (pendingSessionCount_ >= MAX_PENDING_SESSIONS ||
-            (sourceCount != pendingSourceSessionCounts_.end() &&
-                sourceCount->second >= MAX_PENDING_SESSIONS_PER_SOURCE)) {
-            ZLOGW("Reject virtual entry registration because pending quota is exhausted, pending:%{public}u",
-                pendingSessionCount_);
-            return -EAGAIN;
+        int32_t status = CheckRegistrationLocked(sessionId, sourceTokenId);
+        if (status != 0) {
+            return status;
         }
         sessions_.emplace(sessionId, std::move(session));
         ++pendingSessionCount_;
@@ -167,6 +198,36 @@ int32_t UdmfFuseSessionManager::RegisterValidated(const std::string &sessionId, 
     if (!provider->AddDeathRecipient(recipient) || provider->IsObjectDead()) {
         Remove(sessionId);
         return -EPIPE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it != sessions_.end() && it->second.deathRecipient == recipient) {
+            return 0;
+        }
+    }
+    (void)provider->RemoveDeathRecipient(recipient);
+    return -ESTALE;
+}
+
+int32_t UdmfFuseSessionManager::CheckRegistration(const std::string &sessionId, uint32_t sourceTokenId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return CheckRegistrationLocked(sessionId, sourceTokenId);
+}
+
+int32_t UdmfFuseSessionManager::CheckRegistrationLocked(const std::string &sessionId, uint32_t sourceTokenId) const
+{
+    if (sessions_.find(sessionId) != sessions_.end()) {
+        return -EEXIST;
+    }
+    auto sourceCount = pendingSourceSessionCounts_.find(sourceTokenId);
+    if (pendingSessionCount_ >= MAX_PENDING_SESSIONS ||
+        (sourceCount != pendingSourceSessionCounts_.end() &&
+            sourceCount->second >= MAX_PENDING_SESSIONS_PER_SOURCE)) {
+        ZLOGW("Reject virtual entry registration because pending quota is exhausted, pending:%{public}u",
+            pendingSessionCount_);
+        return -EAGAIN;
     }
     return 0;
 }
@@ -196,58 +257,144 @@ bool UdmfFuseSessionManager::GetMetadata(const std::string &sessionId, UdmfFuseS
 int32_t UdmfFuseSessionManager::Activate(
     const std::string &sessionId, uint32_t targetTokenId, int32_t targetUid, int32_t targetGid, std::string &uri)
 {
+    return Activate({ sessionId, targetTokenId, targetUid, targetGid, {} }, uri);
+}
+
+int32_t UdmfFuseSessionManager::Activate(const UdmfFuseActivationRequest &request, std::string &uri)
+{
+    const auto &[sessionId, targetTokenId, targetUid, targetGid, authorizeUris] = request;
     if (targetTokenId == 0 || targetUid < 0 || targetGid < 0) {
         return -EINVAL;
     }
+    int32_t userId;
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return -ESTALE;
+        }
+        userId = it->second.userId;
+        generation = it->second.generation;
+    }
     auto [accessUid, accessGid] = ResolveAccessIdentity(targetTokenId, targetUid, targetGid);
-    std::lock_guard<std::mutex> mountLock(mountMutex_);
+    ActivationTarget target{ targetTokenId, targetUid, targetGid, accessUid, accessGid, authorizeUris };
+    auto mountMutex = GetMountMutex(userId);
+    std::lock_guard<std::mutex> mountLock(*mountMutex);
+    TryUnmountUserLocked(userId, true);
+    return ActivateForUser(sessionId, userId, generation, target, uri);
+}
+
+int32_t UdmfFuseSessionManager::ActivateForUser(const std::string &sessionId, int32_t userId, uint64_t generation,
+    const ActivationTarget &target, std::string &uri)
+{
     std::unique_lock<std::mutex> lock(mutex_);
+    auto initial = sessions_.find(sessionId);
+    bool wasActive = initial != sessions_.end() && initial->second.state == State::ACTIVE;
+    int32_t ret = ActivateLocked(sessionId, generation, target, uri);
+    if (ret == -ENODEV && controllers_.find(userId) == controllers_.end()) {
+        lock.unlock();
+        ret = MountUser(userId);
+        if (ret != 0) {
+            return ret;
+        }
+        lock.lock();
+        ret = ActivateLocked(sessionId, generation, target, uri);
+    }
+    lock.unlock();
+    if (ret == 0) {
+        bool authorized = !target.authorizeUris || target.authorizeUris();
+        if (!wasActive) {
+            ret = FinishActivation(sessionId, generation, authorized);
+        } else if (!authorized) {
+            ret = -EACCES;
+        }
+    }
+    if (ret != 0) {
+        uri.clear();
+        TryUnmountUserLocked(userId);
+    }
+    return ret;
+}
+
+int32_t UdmfFuseSessionManager::FinishActivation(const std::string &sessionId, uint64_t generation, bool authorized)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = sessions_.find(sessionId);
-    if (it == sessions_.end()) {
+    if (it == sessions_.end() || it->second.generation != generation || it->second.state != State::ACTIVATING) {
         return -ESTALE;
     }
-    if (it->second.state == State::ACTIVE) {
-        if (it->second.targetTokenId != targetTokenId || it->second.targetUid != targetUid) {
-            return -EACCES;
-        }
-        uri = "file://" + GetAppMountPoint() + "/" + it->second.alias + "/" + it->second.root.name;
+    auto &session = it->second;
+    if (authorized) {
+        CompleteActivationLocked(sessionId, session);
         return 0;
     }
-    if (it->second.state != State::PENDING_DROP) {
+    auto controller = controllers_.find(session.userId);
+    if (controller != controllers_.end()) {
+        (void)controller->second->DetachSession(sessionId, nullptr);
+    }
+    DecreaseActiveSessionLocked(session.userId, session.sourceTokenId);
+    session.state = State::PENDING_DROP;
+    session.alias.clear();
+    session.targetTokenId = 0;
+    session.targetUid = -1;
+    session.targetGid = -1;
+    session.accessUid = -1;
+    return -EACCES;
+}
+
+int32_t UdmfFuseSessionManager::ActivateLocked(const std::string &sessionId, uint64_t generation,
+    const ActivationTarget &target, std::string &uri)
+{
+    auto it = sessions_.find(sessionId);
+    if (it == sessions_.end() || it->second.generation != generation) {
         return -ESTALE;
     }
-    auto sourceCount = activeSourceSessionCounts_.find(it->second.sourceTokenId);
+    auto &session = it->second;
+    if (session.state == State::ACTIVE) {
+        if (session.targetTokenId != target.tokenId || session.targetUid != target.uid) {
+            return -EACCES;
+        }
+        auto controller = controllers_.find(session.userId);
+        if (controller == controllers_.end() || controller->second->HasFailed()) {
+            return -EIO;
+        }
+        uri = BuildAppUri(session.alias + "/" + session.root.name);
+        return 0;
+    }
+    if (session.state != State::PENDING_DROP) {
+        return -ESTALE;
+    }
+    auto sourceCount = activeSourceSessionCounts_.find(session.sourceTokenId);
     uint32_t sourceActiveCount = sourceCount == activeSourceSessionCounts_.end() ? 0 : sourceCount->second;
     if (activeSessionCount_ >= MAX_ACTIVE_SESSIONS || sourceActiveCount >= MAX_ACTIVE_SESSIONS_PER_SOURCE) {
         ZLOGW("Reject virtual entry activation because active quota is exhausted, active:%{public}u, "
-              "sourceActive:%{public}u",
-            activeSessionCount_, sourceActiveCount);
+              "sourceActive:%{public}u", activeSessionCount_, sourceActiveCount);
         return -EAGAIN;
     }
     std::string relativePath;
-    int32_t ret = AddControllerSessionLocked(sessionId, it->second, accessUid, accessGid, relativePath);
+    int32_t ret = AddControllerSessionLocked(sessionId, session, target, relativePath);
     if (ret != 0) {
-        int32_t userId = it->second.userId;
-        lock.unlock();
-        TryUnmountUserLocked(userId);
         return ret;
     }
-    it->second.targetTokenId = targetTokenId;
-    it->second.targetUid = targetUid;
-    it->second.targetGid = targetGid;
-    it->second.accessUid = accessUid;
-    it->second.state = State::ACTIVE;
-    DecreasePendingSessionLocked(it->second.sourceTokenId);
+    session.targetTokenId = target.tokenId;
+    session.targetUid = target.uid;
+    session.targetGid = target.gid;
+    session.accessUid = target.accessUid;
+    session.state = State::ACTIVATING;
+    // Keep the pending quota until authorization commits the activation.
     ++activeSessionCount_;
-    ++activeSourceSessionCounts_[it->second.sourceTokenId];
-    ++activeSessionCounts_[it->second.userId];
-    ScheduleActiveSessionLocked(sessionId, it->second);
-    uri = "file://" + GetAppMountPoint() + "/" + relativePath;
+    ++activeSourceSessionCounts_[session.sourceTokenId];
+    ++activeSessionCounts_[session.userId];
+    uri = BuildAppUri(relativePath);
     return 0;
 }
 
-void UdmfFuseSessionManager::ScheduleActiveSessionLocked(const std::string &sessionId, SessionInfo &session)
+void UdmfFuseSessionManager::CompleteActivationLocked(const std::string &sessionId, SessionInfo &session)
 {
+    session.state = State::ACTIVE;
+    std::vector<VirtualEntry>().swap(session.root.subItems);
+    DecreasePendingSessionLocked(session.sourceTokenId);
     if (executor_ == nullptr) {
         return;
     }
@@ -258,12 +405,8 @@ void UdmfFuseSessionManager::ScheduleActiveSessionLocked(const std::string &sess
 }
 
 int32_t UdmfFuseSessionManager::AddControllerSessionLocked(const std::string &sessionId, SessionInfo &session,
-    int32_t accessUid, int32_t accessGid, std::string &relativePath)
+    const ActivationTarget &target, std::string &relativePath)
 {
-    int32_t ret = MountUserLocked(session.userId);
-    if (ret != 0) {
-        return ret;
-    }
     auto controller = controllers_.find(session.userId);
     if (controller == controllers_.end()) {
         return -ENODEV;
@@ -272,8 +415,8 @@ int32_t UdmfFuseSessionManager::AddControllerSessionLocked(const std::string &se
     if (session.alias.empty()) {
         return -EIO;
     }
-    UdmfFuseController::SessionOptions options{ sessionId, session.alias, session.root, session.provider,
-        static_cast<uid_t>(accessUid), static_cast<gid_t>(accessGid) };
+    UdmfFuseController::SessionOptions options{ sessionId, session.alias, &session.root, session.provider,
+        static_cast<uid_t>(target.accessUid), static_cast<gid_t>(target.accessGid) };
     return controller->second->AddSession(options, relativePath);
 }
 
@@ -284,8 +427,7 @@ int32_t UdmfFuseSessionManager::AcquireOpen(const std::string &sessionId, int32_
     if (it == sessions_.end() || it->second.state != State::ACTIVE) {
         return -ESTALE;
     }
-    int32_t accessUid = it->second.accessUid >= 0 ? it->second.accessUid : it->second.targetUid;
-    if (callingUid < 0 || callingUid != accessUid) {
+    if (callingUid < 0 || callingUid != it->second.accessUid) {
         return -EACCES;
     }
     CancelCleanupTaskLocked(it->second);
@@ -295,86 +437,109 @@ int32_t UdmfFuseSessionManager::AcquireOpen(const std::string &sessionId, int32_
 
 void UdmfFuseSessionManager::ReleaseOpen(const std::string &sessionId)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     auto it = sessions_.find(sessionId);
     if (it == sessions_.end() || it->second.openCount == 0) {
         return;
     }
-    --it->second.openCount;
-    if (it->second.openCount != 0) {
+    auto &session = it->second;
+    if (--session.openCount != 0) {
         return;
     }
-    if (it->second.state == State::ACTIVE) {
-        ScheduleCleanupTaskLocked(sessionId, it->second, IDLE_SESSION_TIMEOUT);
+    if (session.state == State::ACTIVE) {
+        ScheduleCleanupTaskLocked(sessionId, session, IDLE_SESSION_TIMEOUT);
         return;
     }
-    if (it->second.state == State::DRAINING) {
-        int32_t userId = it->second.userId;
-        auto controller = controllers_.find(userId);
-        if (controller != controllers_.end()) {
-            controller->second->RemoveSession(sessionId);
-        }
-        DecreaseActiveSessionLocked(userId, it->second.sourceTokenId);
-        sessions_.erase(it);
-        if (executor_ != nullptr) {
-            (void)GetUdmfFuseBackendHost().schedule(*executor_, ExecutorPool::INVALID_DELAY,
-                [userId] { UdmfFuseSessionManager::GetInstance().TryUnmountUser(userId); });
-        } else {
-            ZLOGW("Delay unmount because executor is unavailable, userId:%{public}d", userId);
-        }
+    if (session.state != State::DRAINING) {
+        return;
+    }
+    auto removed = RemoveSessionLocked(it);
+    auto executor = executor_;
+    lock.unlock();
+    FinishRemoval(removed);
+    // The FUSE worker must finish before another thread can join the loop.
+    if (executor != nullptr) {
+        (void)GetUdmfFuseBackendHost().schedule(*executor, ExecutorPool::INVALID_DELAY,
+            [userId = removed.userId] { UdmfFuseSessionManager::GetInstance().TryUnmountUser(userId); });
     }
 }
 
-void UdmfFuseSessionManager::Remove(const std::string &sessionId)
+bool UdmfFuseSessionManager::Remove(const std::string &sessionId, UdmfFuseRemovalScope scope)
 {
     std::unique_lock<std::mutex> lock(mutex_);
     auto it = sessions_.find(sessionId);
     if (it == sessions_.end()) {
+        return true;
+    }
+    if (scope == UdmfFuseRemovalScope::PENDING_ONLY && it->second.state != State::PENDING_DROP) {
+        return false;
+    }
+    DrainOrRemoveLocked(it, lock);
+    return true;
+}
+
+void UdmfFuseSessionManager::DrainOrRemoveLocked(SessionMap::iterator it, std::unique_lock<std::mutex> &lock)
+{
+    auto &session = it->second;
+    if (session.state == State::DRAINING && session.openCount != 0) {
         return;
     }
-    int32_t userId = it->second.userId;
-    uint32_t sourceTokenId = it->second.sourceTokenId;
-    bool wasPending = it->second.state == State::PENDING_DROP;
-    if (executor_ != nullptr && it->second.expiryTask != ExecutorPool::INVALID_TASK_ID) {
-        (void)GetUdmfFuseBackendHost().removeTask(*executor_, it->second.expiryTask);
-    }
-    CancelCleanupTaskLocked(it->second);
-    bool canRemoveDeathRecipient = it->second.provider != nullptr && it->second.deathRecipient != nullptr &&
-                                   !it->second.provider->IsObjectDead();
-    if (canRemoveDeathRecipient) {
-        (void)it->second.provider->RemoveDeathRecipient(it->second.deathRecipient);
-    }
-    it->second.deathRecipient = nullptr;
-    it->second.expiryTask = ExecutorPool::INVALID_TASK_ID;
-    if (!wasPending && it->second.openCount != 0) {
-        it->second.state = State::DRAINING;
+    if (session.state == State::ACTIVE && session.openCount != 0) {
+        CancelSessionTasksLocked(session);
+        session.state = State::DRAINING;
+        session.drainDeadline = std::chrono::steady_clock::now() + DRAINING_GRACE_PERIOD;
+        auto provider = session.provider;
+        auto recipient = std::move(session.deathRecipient);
+        lock.unlock();
+        if (provider != nullptr && recipient != nullptr && !provider->IsObjectDead()) {
+            (void)provider->RemoveDeathRecipient(recipient);
+        }
         return;
     }
-    auto controller = controllers_.find(userId);
-    if (controller != controllers_.end()) {
-        controller->second->RemoveSession(sessionId);
+    auto removed = RemoveSessionLocked(it);
+    lock.unlock();
+    FinishRemoval(removed);
+    TryUnmountUser(removed.userId);
+}
+
+UdmfFuseSessionManager::RemovedSession UdmfFuseSessionManager::RemoveSessionLocked(SessionMap::iterator it)
+{
+    auto &session = it->second;
+    CancelSessionTasksLocked(session);
+    auto controller = controllers_.find(session.userId);
+    RemovedSession removed{ session.userId, std::move(session.provider), std::move(session.deathRecipient), {} };
+    if (session.state != State::PENDING_DROP && controller != controllers_.end()) {
+        (void)controller->second->DetachSession(it->first, &removed.fileIds);
+    }
+    if (session.state == State::PENDING_DROP || session.state == State::ACTIVATING) {
+        DecreasePendingSessionLocked(session.sourceTokenId);
+    }
+    if (session.state != State::PENDING_DROP) {
+        DecreaseActiveSessionLocked(session.userId, session.sourceTokenId);
     }
     sessions_.erase(it);
-    if (wasPending) {
-        DecreasePendingSessionLocked(sourceTokenId);
-    } else {
-        DecreaseActiveSessionLocked(userId, sourceTokenId);
+    return removed;
+}
+
+void UdmfFuseSessionManager::FinishRemoval(const RemovedSession &session)
+{
+    if (!session.fileIds.empty()) {
+        GetUdmfFuseBackendHost().cancelProvider(session.provider, session.fileIds);
     }
-    lock.unlock();
-    TryUnmountUser(userId);
+    if (session.provider != nullptr && session.deathRecipient != nullptr && !session.provider->IsObjectDead()) {
+        (void)session.provider->RemoveDeathRecipient(session.deathRecipient);
+    }
 }
 
 void UdmfFuseSessionManager::Expire(const std::string &sessionId, uint64_t generation)
 {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = sessions_.find(sessionId);
-        if (it == sessions_.end() || it->second.generation != generation) {
-            return;
-        }
-        it->second.expiryTask = ExecutorPool::INVALID_TASK_ID;
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto it = sessions_.find(sessionId);
+    if (it == sessions_.end() || it->second.generation != generation) {
+        return;
     }
-    Remove(sessionId);
+    it->second.expiryTask = ExecutorPool::INVALID_TASK_ID;
+    DrainOrRemoveLocked(it, lock);
 }
 
 std::string UdmfFuseSessionManager::GetMountPoint(int32_t userId)
@@ -445,6 +610,15 @@ void UdmfFuseSessionManager::CancelCleanupTaskLocked(SessionInfo &session)
     session.cleanupTask = ExecutorPool::INVALID_TASK_ID;
 }
 
+void UdmfFuseSessionManager::CancelSessionTasksLocked(SessionInfo &session)
+{
+    if (executor_ != nullptr && session.expiryTask != ExecutorPool::INVALID_TASK_ID) {
+        (void)GetUdmfFuseBackendHost().removeTask(*executor_, session.expiryTask);
+    }
+    session.expiryTask = ExecutorPool::INVALID_TASK_ID;
+    CancelCleanupTaskLocked(session);
+}
+
 void UdmfFuseSessionManager::ScheduleCleanupTaskLocked(
     const std::string &sessionId, SessionInfo &session, const std::chrono::seconds &delay)
 {
@@ -462,66 +636,153 @@ void UdmfFuseSessionManager::ScheduleCleanupTaskLocked(
 
 void UdmfFuseSessionManager::CleanupInactive(const std::string &sessionId, uint64_t generation)
 {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = sessions_.find(sessionId);
-        if (it == sessions_.end() || it->second.generation != generation) {
-            return;
-        }
-        it->second.cleanupTask = ExecutorPool::INVALID_TASK_ID;
-        if (it->second.state != State::ACTIVE || it->second.openCount != 0) {
-            return;
-        }
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto it = sessions_.find(sessionId);
+    if (it == sessions_.end() || it->second.generation != generation) {
+        return;
+    }
+    it->second.cleanupTask = ExecutorPool::INVALID_TASK_ID;
+    if (it->second.state != State::ACTIVE || it->second.openCount != 0) {
+        return;
     }
     ZLOGI("Clean inactive virtual entry session");
-    Remove(sessionId);
+    DrainOrRemoveLocked(it, lock);
 }
 
-int32_t UdmfFuseSessionManager::MountUserLocked(int32_t userId)
+std::shared_ptr<std::mutex> UdmfFuseSessionManager::GetMountMutex(int32_t userId)
 {
-    if (controllers_.find(userId) != controllers_.end()) {
-        return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = mountMutexes_.begin(); it != mountMutexes_.end();) {
+        it = it->second.expired() ? mountMutexes_.erase(it) : std::next(it);
     }
+    auto &entry = mountMutexes_[userId];
+    auto mutex = entry.lock();
+    if (mutex == nullptr) {
+        mutex = std::make_shared<std::mutex>();
+        entry = mutex;
+    }
+    return mutex;
+}
+
+int32_t UdmfFuseSessionManager::MountUser(int32_t userId)
+{
+    const uint32_t maxWorkers = DistributedData::ThreadManager::GetInstance().GetMaxThreadNum();
+    std::shared_ptr<ExecutorPool> executor;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (executor_ == nullptr) {
+            return -ENODEV;
+        }
+        // Retain capacity for the timer scheduler and ordinary executor work.
+        if (maxWorkers <= RESERVED_EXECUTOR_THREADS ||
+            controllers_.size() + mountingUserCount_ >=
+            std::min(MAX_ACTIVE_SESSIONS, maxWorkers - RESERVED_EXECUTOR_THREADS)) {
+            return -EAGAIN;
+        }
+        executor = executor_;
+        ++mountingUserCount_;
+    }
+    std::shared_ptr<UdmfFuseController> controller;
+    int32_t ret = StartController(userId, executor, controller);
+    std::lock_guard<std::mutex> lock(mutex_);
+    --mountingUserCount_;
+    if (ret == 0) {
+        controllers_.emplace(userId, std::move(controller));
+    }
+    return ret;
+}
+
+int32_t UdmfFuseSessionManager::StartController(int32_t userId, const std::shared_ptr<ExecutorPool> &executor,
+    std::shared_ptr<UdmfFuseController> &controller)
+{
     std::string mountPoint = GetMountPoint(userId);
+    bool needsUnmount;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        needsUnmount = pendingUnmounts_.count(userId) != 0;
+    }
+    if (needsUnmount) {
+        int32_t ret = UdmfFuseMountAdapter::Unmount(userId, mountPoint);
+        if (ret != 0) {
+            return ret;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingUnmounts_.erase(userId);
+    }
     int fuseFd = -1;
     int32_t ret = UdmfFuseMountAdapter::Mount(userId, mountPoint, fuseFd);
     if (ret != 0) {
         return ret;
     }
-    auto controller = std::make_shared<UdmfFuseController>(userId);
-    ret = controller->Start(fuseFd);
+    controller = std::make_shared<UdmfFuseController>(userId);
+    ret = controller->Start(fuseFd, executor);
     if (ret != 0) {
-        (void)UdmfFuseMountAdapter::Unmount(userId, mountPoint);
+        if (UdmfFuseMountAdapter::Unmount(userId, mountPoint) != 0) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pendingUnmounts_.insert(userId);
+        }
         return ret;
     }
-    controllers_.emplace(userId, std::move(controller));
     return 0;
 }
 
-void UdmfFuseSessionManager::TryUnmountUserLocked(int32_t userId)
+std::vector<UdmfFuseSessionManager::RemovedSession> UdmfFuseSessionManager::RemoveFailedSessionsLocked(int32_t userId)
+{
+    std::vector<RemovedSession> failedSessions;
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        auto current = it++;
+        const auto &session = current->second;
+        if (session.userId == userId && session.state != State::PENDING_DROP) {
+            failedSessions.push_back(RemoveSessionLocked(current));
+        }
+    }
+    return failedSessions;
+}
+
+void UdmfFuseSessionManager::TryUnmountUserLocked(int32_t userId, bool failedOnly)
 {
     std::shared_ptr<UdmfFuseController> controller;
+    std::vector<RemovedSession> failedSessions;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = controllers_.find(userId);
-        if (HasActiveSessionLocked(userId) || it == controllers_.end()) {
-            return;
+        if (it == controllers_.end()) {
+            if (failedOnly || pendingUnmounts_.count(userId) == 0) {
+                return;
+            }
+        } else {
+            controller = it->second;
+            if (controller->HasFailed()) {
+                failedSessions = RemoveFailedSessionsLocked(userId);
+            } else if (failedOnly || HasActiveSessionLocked(userId)) {
+                return;
+            }
         }
-        controller = it->second;
     }
-    // The FUSE loop may need mutex_ to complete its last callbacks before Stop can join it.
-    controller->Stop();
-    if (UdmfFuseMountAdapter::Unmount(userId, GetMountPoint(userId)) != 0) {
-        ZLOGW("Unmount UDMF FUSE failed, userId:%{public}d", userId);
-        return;
+    for (const auto &session : failedSessions) {
+        FinishRemoval(session);
     }
+    if (controller != nullptr) {
+        controller->Stop();
+    }
+    int32_t ret = UdmfFuseMountAdapter::Unmount(userId, GetMountPoint(userId));
     std::lock_guard<std::mutex> lock(mutex_);
     controllers_.erase(userId);
+    if (ret == 0) {
+        pendingUnmounts_.erase(userId);
+    } else {
+        pendingUnmounts_.insert(userId);
+        ZLOGW("Unmount UDMF FUSE failed, userId:%{public}d, ret:%{public}d", userId, ret);
+    }
 }
 
 void UdmfFuseSessionManager::TryUnmountUser(int32_t userId)
 {
-    std::lock_guard<std::mutex> lock(mountMutex_);
-    TryUnmountUserLocked(userId);
+    auto mountMutex = GetMountMutex(userId);
+    // Active mount operations and periodic maintenance recheck deferred cleanup.
+    std::unique_lock<std::mutex> lock(*mountMutex, std::try_to_lock);
+    if (lock.owns_lock()) {
+        TryUnmountUserLocked(userId);
+    }
 }
 } // namespace OHOS::UDMF

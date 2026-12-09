@@ -48,6 +48,7 @@ ohos_source_set("udmf_server") {
     "delay_data/synced_device_container.cpp",
     "fuse/udmf_fuse_backend_linker.cpp",
     "fuse/udmf_fuse_backend_loader.cpp",
+    "fuse/udmf_fuse_provider_reader.cpp",
     "lifecycle/drag_lifecycle_policy.cpp",
     "lifecycle/lifecycle_manager.cpp",
     "lifecycle/lifecycle_policy.cpp",
@@ -172,6 +173,7 @@ ohos_shared_library("udmf_fuse_backend") {
   deps = [ "${data_service_path}/framework:distributeddatasvcfwk" ]
   external_deps = [
     "access_token:libaccesstoken_sdk",
+    "app_file_service:sandbox_helper_native",
     "bundle_framework:appexecfwk_base",
     "bundle_framework:appexecfwk_core",
     "c_utils:utils",
@@ -181,8 +183,7 @@ ohos_shared_library("udmf_fuse_backend") {
     "libfuse:libfuse",
     "samgr:samgr_proxy",
     "storage_service:storage_manager_sa_proxy",
-    "udmf:udmf_core",
-    "udmf:virtual_entry_provider_proxy",
+    "udmf:virtual_entry_metadata",
   ]
 
   install_enable = true

@@ -92,9 +92,15 @@ int32_t UdmfFuseMountAdapter::Unmount(int32_t userId, const std::string &mountPo
         return -EIO;
     }
     int32_t ret = proxy->UMountUdmfClipFuse(userId, mountPoint);
-    if (ret != 0) {
-        ZLOGE("Unmount UDMF FUSE failed, userId:%{public}d ret:%{public}d", userId, ret);
+    if (ret == 0) {
+        return 0;
     }
+    // Storage validates the path before unmounting. A missing mount point is already detached.
+    struct stat info {};
+    if (lstat(mountPoint.c_str(), &info) != 0 && errno == ENOENT) {
+        return 0;
+    }
+    ZLOGE("Unmount UDMF FUSE failed, userId:%{public}d ret:%{public}d", userId, ret);
     return ret;
 }
 

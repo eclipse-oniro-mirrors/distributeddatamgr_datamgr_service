@@ -23,6 +23,9 @@ namespace OHOS::UDMF {
 int32_t UdmfFuseMountAdapter::Mount(int32_t userId, const std::string &mountPoint, int &fuseFd)
 {
     (void)userId;
+    if (UdmfFuseMountAdapterMock::beforeMount) {
+        UdmfFuseMountAdapterMock::beforeMount();
+    }
     UdmfFuseMountAdapterMock::lastMountPoint = mountPoint;
     fuseFd = -1;
     ++UdmfFuseMountAdapterMock::mounts;

@@ -21,12 +21,10 @@
 #include <dlfcn.h>
 #include <mutex>
 #include <new>
-#include <optional>
 #include <utility>
 
 #include "log_print.h"
 #include "udmf_fuse_backend_linker.h"
-#include "virtual_entry_read_callback_stub.h"
 
 namespace OHOS::UDMF {
 namespace {
@@ -65,30 +63,6 @@ private:
     const PinnedHandler<ExecutorPool::Task> handler_;
 };
 
-class ProviderReadCallback final : public VirtualEntryReadCallbackStub {
-public:
-    explicit ProviderReadCallback(PinnedHandler<UdmfFuseBackendHost::ReadHandler> handler)
-        : handler_(std::move(handler))
-    {
-    }
-
-    int32_t OnResult(int32_t status, const std::vector<uint8_t> &data) override
-    {
-        auto handler = TakeHandler();
-        return handler.has_value() ? handler->handler(status, data) : 0;
-    }
-
-private:
-    std::optional<PinnedHandler<UdmfFuseBackendHost::ReadHandler>> TakeHandler()
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return std::exchange(handler_, std::nullopt);
-    }
-
-    std::mutex mutex_;
-    std::optional<PinnedHandler<UdmfFuseBackendHost::ReadHandler>> handler_;
-};
-
 void BindHost(const BackendRef &backend)
 {
     std::weak_ptr<const UdmfFuseBackend> weak = backend;
@@ -104,9 +78,8 @@ void BindHost(const BackendRef &backend)
         [weak](ExecutorPool::Task task) -> sptr<IRemoteObject::DeathRecipient> {
             return new (std::nothrow) ProviderDeathRecipient({ weak.lock(), std::move(task) });
         },
-        [weak](UdmfFuseBackendHost::ReadHandler handler) -> sptr<IRemoteObject> {
-            return new (std::nothrow) ProviderReadCallback({ weak.lock(), std::move(handler) });
-        },
+        ReadUdmfFuseProvider,
+        CancelUdmfFuseProvider,
     };
     backend->setHost(g_host);
 }
@@ -120,14 +93,13 @@ void OpenBackendLocked()
         return;
     }
     auto getBackend = FindFuseBackendEntry(handle);
-    const auto *backend = getBackend == nullptr ? nullptr : getBackend(UDMF_FUSE_BACKEND_VERSION);
-    if (backend == nullptr) {
-        ZLOGE("FUSE backend entry is missing or ABI version does not match");
+    if (getBackend == nullptr) {
+        ZLOGE("FUSE backend entry is missing");
         (void)CloseFuseBackendLibrary(handle);
         return;
     }
     g_handle = handle;
-    g_backend = BackendRef(backend, [](const UdmfFuseBackend *) {});
+    g_backend = BackendRef(getBackend(), [](const UdmfFuseBackend *) {});
     BindHost(g_backend);
     g_backend->setExecutor(g_executor.lock());
     ZLOGI("Loaded UDMF FUSE backend");
@@ -162,6 +134,18 @@ void ScheduleIdleCheckLocked()
     }
     auto generation = g_executorGeneration;
     g_idleTask = executor->Schedule(IDLE_CHECK_INTERVAL, [generation] {
+        BackendRef backend;
+        {
+            std::lock_guard<std::mutex> lock(g_loadMutex);
+            if (generation != g_executorGeneration) {
+                return;
+            }
+            backend = g_backend;
+        }
+        if (backend != nullptr) {
+            backend->retryUnmounts();
+            backend.reset();
+        }
         std::lock_guard<std::mutex> lock(g_loadMutex);
         if (generation != g_executorGeneration) {
             return;

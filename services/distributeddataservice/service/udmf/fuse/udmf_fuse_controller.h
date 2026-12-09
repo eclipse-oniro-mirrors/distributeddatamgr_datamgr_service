@@ -32,11 +32,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
+#include "executor_pool.h"
 #include "iremote_object.h"
+#include "udmf_fuse_provider_reader.h"
 #include "virtual_entry.h"
 
 namespace OHOS::UDMF {
@@ -45,7 +46,7 @@ public:
     struct SessionOptions {
         std::string sessionId;
         std::string alias;
-        VirtualEntry root;
+        const VirtualEntry *root = nullptr;
         sptr<IRemoteObject> provider;
         uid_t targetUid = 0;
         gid_t targetGid = 0;
@@ -54,10 +55,12 @@ public:
     explicit UdmfFuseController(int32_t userId);
     ~UdmfFuseController();
 
-    int32_t Start(int fuseFd);
+    int32_t Start(int fuseFd, const std::shared_ptr<ExecutorPool> &executor);
     void Stop();
+    bool HasFailed() const;
     int32_t AddSession(const SessionOptions &options, std::string &relativePath);
     void RemoveSession(const std::string &sessionId);
+    sptr<IRemoteObject> DetachSession(const std::string &sessionId, std::vector<std::string> *fileIds);
 
 private:
     enum class LoopState {
@@ -68,26 +71,35 @@ private:
         FAILED,
     };
 
+    struct NodeEntry {
+        std::string id;
+        std::string name;
+        VirtualEntryType type = VirtualEntryType::FILE;
+        int64_t modifyTime = 0;
+        int64_t size = -1;
+    };
+
     struct Node {
         fuse_ino_t inode = 0;
         fuse_ino_t parent = 0;
         std::string sessionId;
-        VirtualEntry entry;
+        NodeEntry entry;
         uid_t targetUid = 0;
         gid_t targetGid = 0;
         bool synthetic = false;
+    };
+
+    struct TreeNode : Node {
         std::vector<fuse_ino_t> children;
         std::unordered_map<std::string, fuse_ino_t> childrenByName;
     };
 
     struct Session {
         std::string sessionId;
-        std::string alias;
         sptr<IRemoteObject> provider;
         uid_t targetUid = 0;
         gid_t targetGid = 0;
         std::vector<fuse_ino_t> nodes;
-        std::vector<std::string> fileIds;
     };
 
     enum class BlockState {
@@ -126,15 +138,7 @@ private:
         std::condition_variable condition;
     };
 
-    struct ProviderGate;
-    class ProviderReadCallback;
-
-    struct ProviderReadRequest {
-        std::string sessionId;
-        std::string id;
-        int64_t offset = 0;
-        int32_t length = 0;
-    };
+    using ProviderReadRequest = UdmfFuseProviderReadRequest;
 
     struct ReadRange {
         uint64_t offset = 0;
@@ -175,10 +179,9 @@ private:
     int32_t ReadFileData(const Node &node, const sptr<IRemoteObject> &provider, size_t size, off_t offset,
         std::vector<uint8_t> &result);
     int32_t AddTreeLocked(fuse_ino_t parent, const VirtualEntry &entry, Session &session, fuse_ino_t &inode);
-    void RemoveNodeLocked(fuse_ino_t inode);
+    void RemoveTreeLocked(const Session &session, std::vector<std::string> *fileIds = nullptr);
     int32_t ProviderRead(const sptr<IRemoteObject> &provider, const ProviderReadRequest &request,
         const std::chrono::steady_clock::time_point &deadline, std::vector<uint8_t> &bytes);
-    static void ProviderCancel(const sptr<IRemoteObject> &provider, const std::vector<std::string> &ids);
     int32_t GetOrLoadBlock(const Node &node, const sptr<IRemoteObject> &provider, uint64_t blockIndex,
         std::shared_ptr<BlockEntry> &block);
     int32_t PrepareBlock(const BlockKey &key, std::shared_ptr<BlockEntry> &block, bool &shouldLoad);
@@ -191,23 +194,28 @@ private:
     bool EvictOldestBlockLocked();
     void EvictBlocksLocked(size_t incomingBytes);
     void ReleaseTransientBlock(const BlockKey &key, const std::shared_ptr<BlockEntry> &block);
-    void RemoveBlocksLocked(const std::vector<fuse_ino_t> &inodes);
-    void ClearBlocksLocked();
+    void RemoveBlocksLocked(const std::string *sessionId = nullptr);
+    struct LoopTask {
+        std::mutex mutex;
+        UdmfFuseController *controller = nullptr;
+    };
+
+    int32_t StartLoop(ExecutorPool &executor, ExecutorPool::TaskId &taskId);
+    void StopLoop();
     void LoopMain();
     void WakeLoop();
 
     int32_t userId_ = -1;
     mutable std::mutex mutex_;
-    std::unordered_map<fuse_ino_t, Node> nodes_;
+    std::unordered_map<fuse_ino_t, TreeNode> nodes_;
     std::unordered_map<std::string, Session> sessions_;
     std::unordered_map<BlockKey, std::shared_ptr<BlockEntry>, BlockKeyHash> blocks_;
     size_t cachedBytes_ = 0;
     uint64_t accessSequence_ = 0;
-    std::shared_ptr<ProviderGate> providerGate_;
     std::atomic<uint64_t> nextInode_{ FUSE_ROOT_ID + 1 };
     struct fuse_session *fuseSession_ = nullptr;
     int wakeFd_ = -1;
-    std::thread loopThread_;
+    std::shared_ptr<LoopTask> loopTask_;
     std::condition_variable loopCondition_;
     LoopState loopState_ = LoopState::IDLE;
     int32_t loopResult_ = 0;

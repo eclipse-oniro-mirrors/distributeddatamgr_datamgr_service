@@ -416,13 +416,30 @@ int32_t UdmfServiceStub::OnRegisterVirtualEntry(MessageParcel &data, MessageParc
 {
     std::string key;
     uint32_t recordIndex = 0;
-    VirtualEntry entry;
-    sptr<IRemoteObject> provider;
-    if (!data.ReadString(key) || key.empty() || !data.ReadUint32(recordIndex) ||
-        !ITypesUtil::Unmarshalling(entry, data) || (provider = data.ReadRemoteObject()) == nullptr) {
+    if (!data.ReadString(key) || key.empty() || !data.ReadUint32(recordIndex)) {
         return E_READ_PARCEL_ERROR;
     }
-    return reply.WriteInt32(RegisterVirtualEntry(key, recordIndex, entry, provider)) ? E_OK : E_WRITE_PARCEL_ERROR;
+    auto status = RegisterVirtualEntryFromParcel(key, recordIndex, data);
+    if (!status.has_value()) {
+        return E_READ_PARCEL_ERROR;
+    }
+    return reply.WriteInt32(*status) ? E_OK : E_WRITE_PARCEL_ERROR;
+}
+
+std::optional<int32_t> UdmfServiceStub::RegisterVirtualEntryFromParcel(
+    const std::string &key, uint32_t recordIndex, MessageParcel &data)
+{
+    VirtualEntry entry;
+    sptr<IRemoteObject> provider;
+    if (!ReadVirtualEntryPayload(data, entry, provider)) {
+        return std::nullopt;
+    }
+    return RegisterVirtualEntry(key, recordIndex, entry, provider);
+}
+
+bool UdmfServiceStub::ReadVirtualEntryPayload(MessageParcel &data, VirtualEntry &entry, sptr<IRemoteObject> &provider)
+{
+    return ITypesUtil::Unmarshalling(entry, data) && (provider = data.ReadRemoteObject()) != nullptr;
 }
 } // namespace UDMF
 } // namespace OHOS
