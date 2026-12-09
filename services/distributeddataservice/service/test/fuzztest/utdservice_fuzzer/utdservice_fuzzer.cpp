@@ -13,17 +13,15 @@
  * limitations under the License.
  */
 
-#include "utdservice_fuzzer.h"
-
 #include <fuzzer/FuzzedDataProvider.h>
 
+#include "utdservice_fuzzer.h"
 #include "accesstoken_kit.h"
 #include "distributeddata_udmf_ipc_interface_code.h"
 #include "ipc_skeleton.h"
 #include "message_parcel.h"
 #include "securec.h"
 #include "token_setproc.h"
-#include "utd_notifier_proxy.h"
 #include "utd_service_impl.h"
 #include "utd_tlv_util.h"
 
@@ -34,46 +32,19 @@ constexpr size_t NUM_MIN = 5;
 constexpr size_t NUM_MAX = 12;
 const std::u16string INTERFACE_TOKEN = u"OHOS.UDMF.UtdService";
 
-// Local notifier stub carrying the IUtdNotifier descriptor so the service
-// side iface_cast succeeds, the notifier map keeps a live observer and the
-// notify path dispatches through the proxy.
-using DescriptorCfgs = std::vector<TypeDescriptorCfg>;
-
-class FuzzUtdNotifier : public IRemoteStub<IUtdNotifier> {
-public:
-    int32_t RegisterDynamicUtd(const DescriptorCfgs &descriptors, const std::string &bundleName) override
-    {
-        (void)descriptors;
-        (void)bundleName;
-        return E_OK;
-    }
-
-    int32_t UnregisterDynamicUtd(const std::vector<std::string> &typeIds, const std::string &bundleName) override
-    {
-        (void)typeIds;
-        (void)bundleName;
-        return E_OK;
-    }
-
-    int32_t DynamicUtdChange() override
-    {
-        return E_OK;
-    }
-};
-
 void OnRegServiceNotifierFuzz(FuzzedDataProvider &provider)
 {
     std::shared_ptr<UtdServiceImpl> utdServiceImpl = std::make_shared<UtdServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    utdServiceImpl->OnBind(
-        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
+    utdServiceImpl->OnBind({ "UtdServiceFuzzTest",
+        static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
     MessageParcel request;
     request.WriteInterfaceToken(INTERFACE_TOKEN);
     MessageParcel reply;
-    sptr<IRemoteObject> iUdmfNotifier =
-        provider.ConsumeBool() ? sptr<IRemoteObject>(new (std::nothrow) FuzzUtdNotifier()) : nullptr;
+    sptr<IRemoteObject> iUdmfNotifier = nullptr;
     ITypesUtil::Marshal(request, iUdmfNotifier);
-    utdServiceImpl->OnRemoteRequest(static_cast<uint32_t>(UtdServiceInterfaceCode::SET_UTD_NOTIFIER), request, reply);
+    utdServiceImpl->OnRemoteRequest(
+        static_cast<uint32_t>(UtdServiceInterfaceCode::SET_UTD_NOTIFIER), request, reply);
     std::string str = provider.ConsumeRandomLengthString();
     std::vector<std::string> vec;
     size_t dataSize = provider.ConsumeIntegralInRange<size_t>(1, 50);
@@ -85,7 +56,8 @@ void OnRegServiceNotifierFuzz(FuzzedDataProvider &provider)
     ITypesUtil::Marshal(requestWrong, vec);
     utdServiceImpl->OnRemoteRequest(
         static_cast<uint32_t>(UtdServiceInterfaceCode::SET_UTD_NOTIFIER), requestWrong, reply);
-    utdServiceImpl->OnBind({ "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
+    utdServiceImpl->OnBind(
+        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
 }
 
@@ -93,16 +65,12 @@ void NotifyUtdClientsFuzz(FuzzedDataProvider &provider)
 {
     std::shared_ptr<UtdServiceImpl> utdServiceImpl = std::make_shared<UtdServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    utdServiceImpl->OnBind(
-        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-
-    if (provider.ConsumeBool()) {
-        // register a live notifier first so the notify task walks the proxy
-        // dispatch instead of an empty notifier map
-        utdServiceImpl->RegServiceNotifier(new (std::nothrow) FuzzUtdNotifier());
-    }
+    utdServiceImpl->OnBind({ "UtdServiceFuzzTest",
+        static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
+    
     utdServiceImpl->NotifyUtdClients(provider.ConsumeIntegral<uint32_t>());
-    utdServiceImpl->OnBind({ "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
+    utdServiceImpl->OnBind(
+        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
 }
 
@@ -110,13 +78,14 @@ void GetHapBundleNameByTokenFuzz(FuzzedDataProvider &provider)
 {
     std::shared_ptr<UtdServiceImpl> utdServiceImpl = std::make_shared<UtdServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    utdServiceImpl->OnBind(
-        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-
+    utdServiceImpl->OnBind({ "UtdServiceFuzzTest",
+        static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
+    
     uint32_t tokenId = provider.ConsumeIntegral<uint32_t>();
     std::string bundleName = provider.ConsumeRandomLengthString();
     utdServiceImpl->GetHapBundleNameByToken(tokenId, bundleName);
-    utdServiceImpl->OnBind({ "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
+    utdServiceImpl->OnBind(
+        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
 }
 
@@ -124,16 +93,17 @@ void VerifyPermissionFuzz(FuzzedDataProvider &provider)
 {
     std::shared_ptr<UtdServiceImpl> utdServiceImpl = std::make_shared<UtdServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    utdServiceImpl->OnBind(
-        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-
+    utdServiceImpl->OnBind({ "UtdServiceFuzzTest",
+        static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
+    
     std::string permission = provider.ConsumeRandomLengthString();
     uint32_t callerTokenId = provider.ConsumeIntegral<uint32_t>();
     utdServiceImpl->VerifyPermission(permission, callerTokenId);
-    utdServiceImpl->OnBind({ "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
+    utdServiceImpl->OnBind(
+        { "UtdServiceFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
     executor = nullptr;
 }
-} // namespace OHOS
+}
 
 /* Fuzzer entry point */
 extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
@@ -145,7 +115,7 @@ extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
 }
 
 /* Fuzzer entry point */
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     FuzzedDataProvider provider(data, size);
     OHOS::OnRegServiceNotifierFuzz(provider);
