@@ -18,6 +18,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace OHOS::UDMF {
@@ -30,8 +31,10 @@ struct UdmfFuseMountAdapterMock {
         unmounts = 0;
         lastMountPoint.clear();
         lastUnmountPoint.clear();
+        beforeMount = {};
     }
 
+    inline static std::function<void()> beforeMount;
     inline static int32_t mountStatus = -ENOSYS;
     inline static int32_t unmountStatus = 0;
     inline static uint32_t mounts = 0;

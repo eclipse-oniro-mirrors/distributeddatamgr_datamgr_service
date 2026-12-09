@@ -54,6 +54,8 @@ ohos_fuzztest("UdmfServiceVirtualEntryConcurrentFuzzTest") {
     "${data_service_path}/service/udmf:udmf_server",
   ]
 
+  data_deps = [ "${data_service_path}/service/udmf:udmf_fuse_backend" ]
+
   external_deps = [
     "ability_base:zuri",
     "ability_runtime:uri_permission_mgr",

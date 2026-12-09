@@ -17,7 +17,7 @@
 #include "drag_lifecycle_policy.h"
 
 #include "delay_data/delay_data_prepare_container.h"
-#include "fuse/udmf_fuse_session_manager.h"
+#include "fuse/udmf_fuse_backend_loader.h"
 #include "lifecycle_manager.h"
 #include "lifecycle_policy.h"
 #include "log_print.h"
@@ -50,11 +50,14 @@ Status DragLifeCyclePolicy::OnTimeout(const std::string &intention)
         ZLOGE("Data removal failed:%{public}s", intention.c_str());
         return E_DB_ERROR;
     }
+    const auto backend = UdmfFuseBackendLoader::GetLoaded();
     for (const auto &[udkey, runtime] : timeoutRuntimes) {
         auto runtimeKey = runtime.key;
         std::string unifiedKey = runtimeKey.GetUnifiedKey();
         DelayDataPrepareContainer::GetInstance().Remove(unifiedKey);
-        UdmfFuseSessionManager::GetInstance().Remove(unifiedKey);
+        if (backend != nullptr) {
+            backend->remove(unifiedKey, UdmfFuseRemovalScope::ANY);
+        }
         LifeCycleManager::GetInstance().EraseUdkey(runtime.key.key, runtime.tokenId);
     }
     return E_OK;

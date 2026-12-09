@@ -15,6 +15,8 @@
 #define LOG_TAG "UdmfServiceImplTest"
 #include "udmf_service_impl.h"
 
+#include <fstream>
+#include <optional>
 #include <gtest/gtest.h>
 
 #include "accesstoken_kit.h"
@@ -24,6 +26,7 @@
 #include "delay_data_prepare_container.h"
 #include "device_manager_adapter.h"
 #include "executor_pool.h"
+#include "fuse/udmf_fuse_backend_loader.h"
 #include "ipc_skeleton.h"
 #include "kvstore_meta_manager.h"
 #include "lifecycle_manager.h"
@@ -48,6 +51,41 @@ namespace OHOS::Test {
 namespace DistributedDataTest {
 static constexpr const char *HAP_BUNDLE_NAME = "ohos.mytest.demo";
 static constexpr const char *HAP_BUNDLE_NAME1 = "ohos.test.demo1";
+
+class UdmfFuseBackendIntegrationTest : public testing::Test {};
+
+/**
+ * @tc.name: Load_RealBackend_UnmapAndReload
+ * @tc.desc: Verify that the real backend can be mapped, released, and initialized again.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseBackendIntegrationTest, Load_RealBackend_UnmapAndReload, TestSize.Level0)
+{
+    auto isBackendMapped = []() -> std::optional<bool> {
+        std::ifstream maps("/proc/self/maps");
+        if (!maps.is_open()) {
+            return std::nullopt;
+        }
+        std::string line;
+        while (std::getline(maps, line)) {
+            if (line.find(UDMF_FUSE_BACKEND_LIBRARY) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    constexpr int loadCount = 2;
+    for (int index = 0; index < loadCount; ++index) {
+        auto backend = UdmfFuseBackendLoader::Load();
+        ASSERT_NE(backend, nullptr);
+        EXPECT_EQ(isBackendMapped(), std::optional<bool>(true));
+        EXPECT_TRUE(backend->isIdle());
+        backend.reset();
+        ASSERT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+        EXPECT_EQ(isBackendMapped(), std::optional<bool>(false));
+    }
+}
 
 static void GrantPermissionNative()
 {
@@ -101,7 +139,7 @@ public:
     static void DeleteTestHapToken();
 
     static constexpr const char *STORE_ID = "drag";
-    static constexpr uint32_t TOKEN_ID = 5;
+    static constexpr uint32_t tokenId = 5;
     static constexpr const char *APP_ID = "appId";
     static constexpr uint32_t userId = 100;
     static constexpr int instIndex = 0;
@@ -874,7 +912,7 @@ HWTEST_F(UdmfServiceImplTest, CheckDeleteDataPermission002, TestSize.Level1)
 {
     std::string appId;
     std::shared_ptr<Runtime> runtime = std::make_shared<Runtime>();
-    runtime->tokenId = TOKEN_ID;
+    runtime->tokenId = tokenId;
     QueryOption query;
     UdmfServiceImpl impl;
     bool ret = impl.CheckDeleteDataPermission(appId, runtime, query);
@@ -890,9 +928,9 @@ HWTEST_F(UdmfServiceImplTest, CheckDeleteDataPermission003, TestSize.Level1)
 {
     std::string appId;
     std::shared_ptr<Runtime> runtime = std::make_shared<Runtime>();
-    runtime->tokenId = TOKEN_ID;
+    runtime->tokenId = tokenId;
     QueryOption query;
-    query.tokenId = TOKEN_ID;
+    query.tokenId = tokenId;
     UdmfServiceImpl impl;
     bool ret = impl.CheckDeleteDataPermission(appId, runtime, query);
     EXPECT_TRUE(ret);
@@ -909,7 +947,7 @@ HWTEST_F(UdmfServiceImplTest, CheckDeleteDataPermission004, TestSize.Level1)
     std::shared_ptr<Runtime> runtime = std::make_shared<Runtime>();
     runtime->appId = APP_ID;
     QueryOption query;
-    query.tokenId = TOKEN_ID;
+    query.tokenId = tokenId;
     UdmfServiceImpl impl;
     bool ret = impl.CheckDeleteDataPermission(appId, runtime, query);
     EXPECT_FALSE(ret);
@@ -940,13 +978,13 @@ HWTEST_F(UdmfServiceImplTest, VerifyDataAccessPermission002, TestSize.Level1)
 {
     std::shared_ptr<Runtime> runtime = std::make_shared<Runtime>();
     Privilege privilege {
-        .tokenId = TOKEN_ID,
+        .tokenId = tokenId,
         .readPermission = STORE_ID,
         .writePermission = STORE_ID,
     };
     runtime->privileges = { privilege };
     QueryOption query;
-    query.tokenId = TOKEN_ID;
+    query.tokenId = tokenId;
     UnifiedData unifiedData;
 
     UdmfServiceImpl impl;

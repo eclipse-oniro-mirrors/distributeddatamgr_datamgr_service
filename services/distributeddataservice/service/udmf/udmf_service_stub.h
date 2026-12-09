@@ -16,6 +16,8 @@
 #ifndef UDMF_SERVICE_STUB_H
 #define UDMF_SERVICE_STUB_H
 
+#include <optional>
+
 #include "feature/feature_system.h"
 
 #include "distributeddata_udmf_ipc_interface_code.h"
@@ -29,6 +31,12 @@ namespace UDMF {
 class UdmfServiceStub : public UdmfService, public DistributedData::FeatureSystem::Feature {
 public:
     int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply) override;
+
+protected:
+    // An empty result indicates the IPC payload could not be decoded.
+    virtual std::optional<int32_t> RegisterVirtualEntryFromParcel(
+        const std::string &key, uint32_t recordIndex, MessageParcel &data);
+    static bool ReadVirtualEntryPayload(MessageParcel &data, VirtualEntry &entry, sptr<IRemoteObject> &provider);
 
 private:
     int32_t OnSetData(MessageParcel &data, MessageParcel &reply);

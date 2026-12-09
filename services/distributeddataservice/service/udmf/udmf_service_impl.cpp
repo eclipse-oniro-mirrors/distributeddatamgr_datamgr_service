@@ -18,7 +18,7 @@
 #include "udmf_service_impl.h"
 
 #include <algorithm>
-#include <atomic>
+#include <cerrno>
 
 #include <parameter.h>
 
@@ -34,10 +34,9 @@
 #include "delay_data_prepare_container.h"
 #include "device_manager_adapter.h"
 #include "device_matrix.h"
-#include "drag_proxy_authorization.h"
 #include "ipc_skeleton.h"
 #include "tokenid_kit.h"
-#include "udmf_fuse_session_manager.h"
+#include "udmf_fuse_backend_loader.h"
 #ifdef WITH_DLP
 #include "dlp_permission.h"
 #include "dlp_permission_kit.h"
@@ -51,6 +50,7 @@
 #include "metadata/store_meta_data.h"
 #include "permission_validator.h"
 #include "preprocess_utils.h"
+#include "preprocess/virtual_entry_record.h"
 #include "synced_device_container.h"
 #include "system_ability_definition.h"
 #include "udmf_radar_reporter.h"
@@ -88,29 +88,12 @@ constexpr uint32_t FOUNDATION_UID = 5523;
 constexpr int32_t UID_TRANSFORM_DIVISOR = 200000;
 constexpr const char *IS_ENTERPRISE_DEVICE = "const.edm.is_enterprise_device";
 constexpr const char *ENTERPRISE_DEVICE_TRUE = "true";
-std::atomic<uint64_t> g_virtualEntryGeneration{ 1 };
 
 bool IsEnterpriseDevice()
 {
     char isEnterpriseDeviceValue[PARAM_VALUE_LEN_MAX] = { 0 };
     GetParameter(IS_ENTERPRISE_DEVICE, "", isEnterpriseDeviceValue, PARAM_VALUE_LEN_MAX);
     return std::string(isEnterpriseDeviceValue) == ENTERPRISE_DEVICE_TRUE;
-}
-
-bool IsVirtualEntryRecord(const std::shared_ptr<UnifiedRecord> &record)
-{
-    if (record == nullptr || record->GetType() != FILE) {
-        return false;
-    }
-    auto fileEntry = record->GetEntry(GENERAL_FILE_URI);
-    if (!std::holds_alternative<std::shared_ptr<Object>>(fileEntry)) {
-        return false;
-    }
-    auto fileObject = std::get<std::shared_ptr<Object>>(fileEntry);
-    std::shared_ptr<Object> details;
-    bool marker = false;
-    return fileObject != nullptr && fileObject->GetValue(DETAILS, details) && details != nullptr &&
-           details->GetValue(VIRTUAL_ENTRY_FLAG, marker) && marker;
 }
 
 static int32_t FindVirtualRecordIndex(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
@@ -128,22 +111,6 @@ static int32_t FindVirtualRecordIndex(const std::vector<std::shared_ptr<UnifiedR
         recordIndex = index;
     }
     return E_OK;
-}
-
-void ClearVirtualEntryMarker(const std::shared_ptr<UnifiedRecord> &record)
-{
-    if (record == nullptr || record->GetType() != FILE) {
-        return;
-    }
-    auto fileEntry = record->GetEntry(GENERAL_FILE_URI);
-    if (!std::holds_alternative<std::shared_ptr<Object>>(fileEntry)) {
-        return;
-    }
-    auto fileObject = std::get<std::shared_ptr<Object>>(fileEntry);
-    std::shared_ptr<Object> details;
-    if (fileObject != nullptr && fileObject->GetValue(DETAILS, details) && details != nullptr) {
-        details->value_.erase(VIRTUAL_ENTRY_FLAG);
-    }
 }
 
 __attribute__((used)) UdmfServiceImpl::Factory UdmfServiceImpl::factory_;
@@ -226,9 +193,35 @@ int32_t UdmfServiceImpl::AuthorizeDrag(const UnifiedData &data, uint32_t targetT
 int32_t UdmfServiceImpl::RegisterVirtualEntry(
     const std::string &key, uint32_t recordIndex, const VirtualEntry &entry, sptr<IRemoteObject> provider)
 {
+    if (provider == nullptr) {
+        return E_INVALID_PARAMETERS;
+    }
+    VirtualRegistrationContext context;
+    int32_t status = PrepareVirtualEntryRegistration(key, recordIndex, context);
+    return status == E_OK ? PublishVirtualEntry(key, context, entry, provider) : status;
+}
+
+std::optional<int32_t> UdmfServiceImpl::RegisterVirtualEntryFromParcel(
+    const std::string &key, uint32_t recordIndex, MessageParcel &data)
+{
+    VirtualRegistrationContext context;
+    int32_t status = PrepareVirtualEntryRegistration(key, recordIndex, context);
+    if (status != E_OK) {
+        return status;
+    }
+    VirtualEntry entry;
+    sptr<IRemoteObject> provider;
+    if (!ReadVirtualEntryPayload(data, entry, provider)) {
+        return std::nullopt;
+    }
+    return PublishVirtualEntry(key, context, entry, provider);
+}
+
+int32_t UdmfServiceImpl::PrepareVirtualEntryRegistration(
+    const std::string &key, uint32_t recordIndex, VirtualRegistrationContext &context)
+{
     UnifiedKey unifiedKey(key);
-    if (!unifiedKey.IsValid() || unifiedKey.intention != UD_INTENTION_MAP.at(UD_INTENTION_DRAG) ||
-        provider == nullptr || !UdmfFuseSessionManager::IsValid(entry)) {
+    if (!unifiedKey.IsValid() || unifiedKey.intention != UD_INTENTION_MAP.at(UD_INTENTION_DRAG)) {
         return E_INVALID_PARAMETERS;
     }
     auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
@@ -243,23 +236,43 @@ int32_t UdmfServiceImpl::RegisterVirtualEntry(
         recordIndex >= records.size() || records[recordIndex] == nullptr) {
         return E_NO_PERMISSION;
     }
-    auto entries = records[recordIndex]->GetEntries();
-    if (entries == nullptr || entries->find(GENERAL_FILE_URI) == entries->end() ||
-        !IsVirtualEntryRecord(records[recordIndex])) {
+    if (!IsVirtualEntryRecord(records[recordIndex])) {
         return E_INVALID_PARAMETERS;
     }
     int32_t userId = -1;
     if (PreProcessUtils::GetHapUidByToken(runtime->tokenId, userId) != E_OK) {
         return E_ERROR;
     }
-    UdmfFuseSessionManager::SessionInfo session;
-    session.userId = userId;
-    session.sourceTokenId = runtime->tokenId;
-    session.generation = g_virtualEntryGeneration.fetch_add(1, std::memory_order_relaxed);
-    session.recordIndex = recordIndex;
-    session.root = entry;
-    session.provider = provider;
-    return UdmfFuseSessionManager::GetInstance().Register(key, session) == 0 ? E_OK : E_ERROR;
+    const auto backend = UdmfFuseBackendLoader::GetLoaded();
+    if (backend != nullptr && backend->checkRegistration(key, callingTokenId) != 0) {
+        return E_ERROR;
+    }
+    context = { std::move(store), userId, callingTokenId, recordIndex };
+    return E_OK;
+}
+
+int32_t UdmfServiceImpl::PublishVirtualEntry(const std::string &key, const VirtualRegistrationContext &context,
+    const VirtualEntry &entry, const sptr<IRemoteObject> &provider)
+{
+    const auto backend = UdmfFuseBackendLoader::Load();
+    if (backend == nullptr) {
+        return E_ERROR;
+    }
+    UdmfFuseSessionMetadata metadata{ context.userId, context.sourceTokenId, context.recordIndex };
+    int32_t ret = backend->registerEntry(key, metadata, entry, provider);
+    if (ret == -EINVAL) {
+        return E_INVALID_PARAMETERS;
+    }
+    if (ret != 0) {
+        return E_ERROR;
+    }
+    // Expiry may have deleted the record before the backend published the session.
+    Runtime currentRuntime;
+    if (context.store->GetRuntime(key, currentRuntime) != E_OK &&
+        backend->remove(key, UdmfFuseRemovalScope::PENDING_ONLY)) {
+        return E_NOT_FOUND;
+    }
+    return E_OK;
 }
 
 bool UdmfServiceImpl::IsDraggable(uint32_t tokenId)
@@ -492,13 +505,14 @@ int32_t UdmfServiceImpl::ProcessVirtualData(const QueryOption &query, UnifiedKey
         return ret;
     }
     result.exists = hasVirtualEntry;
-    UdmfFuseSessionManager::SessionInfo virtualSession;
-    bool hasSession = UdmfFuseSessionManager::GetInstance().Get(query.key, virtualSession);
+    const auto backend = UdmfFuseBackendLoader::GetLoaded();
+    UdmfFuseSessionMetadata virtualSession{};
+    bool hasSession = backend != nullptr && backend->getMetadata(query.key, virtualSession);
     bool shouldRemoveData = !IsReadAndKeep(runtime->privileges, query);
     if (!hasVirtualEntry) {
         if (hasSession) {
             ZLOGE("Virtual session has no persisted marker");
-            UdmfFuseSessionManager::GetInstance().Remove(query.key);
+            backend->remove(query.key, UdmfFuseRemovalScope::ANY);
             return E_INVALID_PARAMETERS;
         }
         if (shouldRemoveData && LifeCycleManager::GetInstance().OnGot(key, runtime->tokenId) != E_OK) {
@@ -514,45 +528,52 @@ int32_t UdmfServiceImpl::ProcessVirtualData(const QueryOption &query, UnifiedKey
         }
         return E_FS_ERROR;
     }
-    if (virtualSession.sourceTokenId != runtime->tokenId || virtualSession.recordIndex != virtualRecordIndex ||
-        virtualSession.recordIndex >= records.size()) {
+    if (virtualSession.sourceTokenId != runtime->tokenId || virtualSession.recordIndex != virtualRecordIndex) {
         return E_NO_PERMISSION;
     }
-    VirtualActivationContext context{ virtualSession.recordIndex, virtualSession.userId, __FUNCTION__ };
+    VirtualActivationContext context{ virtualRecordIndex, virtualSession.userId, __FUNCTION__, *backend };
     ret = ActivateVirtualData(query, unifiedData, context, result.uri);
     if (ret != E_OK) {
         return ret;
     }
     if (shouldRemoveData && LifeCycleManager::GetInstance().OnGot(key, runtime->tokenId) != E_OK) {
-        RemoveVirtualSessions({ query.key });
+        backend->remove(query.key, UdmfFuseRemovalScope::ANY);
         return E_DB_ERROR;
     }
-    result.recordIndex = virtualSession.recordIndex;
+    result.recordIndex = virtualRecordIndex;
     return E_OK;
 }
 
 int32_t UdmfServiceImpl::ActivateVirtualData(
     const QueryOption &query, const UnifiedData &data, const VirtualActivationContext &context, std::string &uri)
 {
-    UnifiedData authorizationData = data;
-    auto authorizationRecords = authorizationData.GetRecords();
-    authorizationRecords.erase(authorizationRecords.begin() + context.recordIndex);
-    authorizationData.SetRecords(std::move(authorizationRecords));
-    int32_t ret = ProcessUri(query, authorizationData);
-    if (ret != E_OK) {
-        RadarReporterAdapter::ReportFail(std::string(context.caller), BizScene::GET_DATA,
-            GetDataStage::GRANT_URI_PERMISSION, StageRes::FAILED, ret);
-        ZLOGE("ProcessUri failed:%{public}d", ret);
-        return ret;
-    }
     int32_t targetUserId = -1;
     if (PreProcessUtils::GetHapUidByToken(query.tokenId, targetUserId) != E_OK || targetUserId != context.userId) {
         ZLOGE("Virtual entry does not support cross-user access");
         return E_NO_PERMISSION;
     }
-    int32_t targetUid = IPCSkeleton::GetCallingAppUid();
-    int32_t fuseRet =
-        UdmfFuseSessionManager::GetInstance().Activate(query.key, query.tokenId, targetUid, targetUid, uri);
+    UnifiedData authorizationData = data;
+    auto records = authorizationData.GetRecords();
+    records.erase(records.begin() + context.recordIndex);
+    authorizationData.SetRecords(std::move(records));
+    UriGrantInfo grantInfo;
+    int32_t grantStatus = PrepareUriGrant(query, authorizationData, grantInfo);
+    int32_t fuseRet = 0;
+    if (grantStatus == E_OK) {
+        int32_t targetUid = IPCSkeleton::GetCallingAppUid();
+        UdmfFuseActivationRequest request{ query.key, query.tokenId, targetUid, targetUid,
+            [this, &query, &grantInfo, &grantStatus] {
+                grantStatus = GrantPreparedUris(query, grantInfo);
+                return grantStatus == E_OK;
+            } };
+        fuseRet = context.backend.activate(request, uri);
+    }
+    if (grantStatus != E_OK) {
+        RadarReporterAdapter::ReportFail(std::string(context.caller), BizScene::GET_DATA,
+            GetDataStage::GRANT_URI_PERMISSION, StageRes::FAILED, grantStatus);
+        ZLOGE("ProcessUri failed:%{public}d", grantStatus);
+        return grantStatus;
+    }
     if (fuseRet != 0) {
         ZLOGE("Activate virtual entry failed, ret:%{public}d", fuseRet);
         return E_FS_ERROR;
@@ -620,7 +641,8 @@ int32_t UdmfServiceImpl::VerifyDataAccessPermission(
 bool UdmfServiceImpl::IsDragProxyAuthorized(
     const std::shared_ptr<Runtime> &runtime, const QueryOption &query, const UnifiedData &unifiedData)
 {
-    if (query.intention != UD_INTENTION_DRAG) {
+    const auto backend = UdmfFuseBackendLoader::GetLoaded();
+    if (query.intention != UD_INTENTION_DRAG || backend == nullptr) {
         return false;
     }
     const auto &records = unifiedData.GetRecords();
@@ -641,7 +663,7 @@ bool UdmfServiceImpl::IsDragProxyAuthorized(
             }
         }
     }
-    return DragProxyAuthorization::IsAuthorized(query.tokenId, authorizedTokenIds);
+    return backend->isProxyAuthorized(query.tokenId, authorizedTokenIds);
 }
 
 bool UdmfServiceImpl::IsPermissionInCache(const QueryOption &query)
@@ -682,30 +704,43 @@ bool UdmfServiceImpl::IsReadAndKeep(const std::vector<Privilege> &privileges, co
 
 int32_t UdmfServiceImpl::ProcessUri(const QueryOption &query, UnifiedData &unifiedData)
 {
-    std::string bundleName;
-    if (!PreProcessUtils::GetHapBundleNameByToken(query.tokenId, bundleName)) {
+    UriGrantInfo info;
+    int32_t ret = PrepareUriGrant(query, unifiedData, info);
+    return ret == E_OK ? GrantPreparedUris(query, info) : ret;
+}
+
+int32_t UdmfServiceImpl::PrepareUriGrant(const QueryOption &query, UnifiedData &data, UriGrantInfo &info)
+{
+    if (!PreProcessUtils::GetHapBundleNameByToken(query.tokenId, info.bundleName)) {
         ZLOGE("Get bundleName fail,key=%{public}s,tokenId=%d", query.key.c_str(), query.tokenId);
         return E_ERROR;
     }
-    bool isLocal = PreProcessUtils::GetLocalDeviceId() == unifiedData.GetRuntime()->deviceId;
-    if (isLocal && query.tokenId == unifiedData.GetRuntime()->tokenId) {
+    const auto runtime = data.GetRuntime();
+    info.isLocal = PreProcessUtils::GetLocalDeviceId() == runtime->deviceId;
+    info.sourceTokenId = runtime->tokenId;
+    if (info.isLocal && query.tokenId == info.sourceTokenId) {
         ZLOGW("No uri permissions needed,queryKey=%{public}s", query.key.c_str());
         return E_OK;
     }
-    std::map<unsigned int, std::vector<Uri>> grantUris;
-    int32_t verifyRes = ProcessCrossDeviceData(query.tokenId, unifiedData, grantUris);
-    if (verifyRes != E_OK) {
-        ZLOGE("verify unifieddata fail, key=%{public}s, stauts=%{public}d", query.key.c_str(), verifyRes);
-        return verifyRes;
+    int32_t ret = ProcessCrossDeviceData(query.tokenId, data, info.uris);
+    if (ret != E_OK) {
+        ZLOGE("verify unifieddata fail, key=%{public}s, stauts=%{public}d", query.key.c_str(), ret);
+        return ret;
     }
-    if (isLocal && !VerifySavedTokenId(unifiedData.GetRuntime())) {
+    if (info.isLocal && !VerifySavedTokenId(runtime)) {
         ZLOGE("VerifySavedTokenId fail");
         return E_ERROR;
     }
-    uint32_t sourceTokenId = unifiedData.GetRuntime()->tokenId;
-    if (UriPermissionManager::GetInstance().GrantUriPermission(grantUris, query.tokenId, sourceTokenId, isLocal) !=
-        E_OK) {
-        ZLOGE("GrantUriPermission fail, bundleName=%{public}s, key=%{public}s.", bundleName.c_str(), query.key.c_str());
+    info.required = true;
+    return E_OK;
+}
+
+int32_t UdmfServiceImpl::GrantPreparedUris(const QueryOption &query, const UriGrantInfo &info)
+{
+    if (info.required && UriPermissionManager::GetInstance().GrantUriPermission(
+        info.uris, query.tokenId, info.sourceTokenId, info.isLocal) != E_OK) {
+        ZLOGE("GrantUriPermission fail, bundleName=%{public}s, key=%{public}s.", info.bundleName.c_str(),
+            query.key.c_str());
         return E_NO_PERMISSION;
     }
     return E_OK;
@@ -883,10 +918,8 @@ int32_t UdmfServiceImpl::DeleteData(const QueryOption &query, std::vector<Unifie
         ZLOGW("DataSet has no data, key: %{public}s, intention: %{public}d.", query.key.c_str(), query.intention);
         return E_OK;
     }
-    std::shared_ptr<Runtime> runtime;
     std::string appId;
     std::vector<std::string> deleteKeys;
-    std::vector<std::string> virtualSessionKeys;
     for (const auto &data : dataSet) {
         auto runtime = data.GetRuntime();
         if (!CheckDeleteDataPermission(appId, runtime, query)) {
@@ -894,7 +927,6 @@ int32_t UdmfServiceImpl::DeleteData(const QueryOption &query, std::vector<Unifie
         }
         unifiedDataSet.push_back(data);
         deleteKeys.emplace_back(UnifiedKey(runtime->key.key).GetKeyCommonPrefix());
-        virtualSessionKeys.emplace_back(runtime->key.GetUnifiedKey());
     }
     if (deleteKeys.empty()) {
         ZLOGE("No data to delete for this application");
@@ -907,15 +939,7 @@ int32_t UdmfServiceImpl::DeleteData(const QueryOption &query, std::vector<Unifie
         HandleDbError(key.intention, status);
         return E_DB_ERROR;
     }
-    RemoveVirtualSessions(virtualSessionKeys);
     return E_OK;
-}
-
-void UdmfServiceImpl::RemoveVirtualSessions(const std::vector<std::string> &sessionKeys)
-{
-    for (const auto &sessionKey : sessionKeys) {
-        UdmfFuseSessionManager::GetInstance().Remove(sessionKey);
-    }
 }
 
 bool UdmfServiceImpl::CheckDeleteDataPermission(
@@ -1377,7 +1401,7 @@ int32_t UdmfServiceImpl::OnBind(const BindInfo &bindInfo)
     factory_.BindExecutor(executors_);
 #endif
     DelayDataPrepareContainer::GetInstance().BindExecutor(executors_);
-    UdmfFuseSessionManager::GetInstance().SetExecutor(bindInfo.executors);
+    UdmfFuseBackendLoader::SetExecutor(bindInfo.executors);
     StoreCache::GetInstance().SetThreadPool(bindInfo.executors);
     LifeCycleManager::GetInstance().SetThreadPool(bindInfo.executors);
     return 0;

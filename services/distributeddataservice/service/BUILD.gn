@@ -110,6 +110,7 @@ ohos_shared_library("distributeddatasvc") {
   }
 
   if (datamgr_service_udmf) {
+    data_deps = [ "udmf:udmf_fuse_backend" ]
     deps += [
       "${data_service_path}/service/udmf:udmf_server",
       "${data_service_path}/service/utd:utd_server",

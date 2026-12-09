@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cerrno>
 #include <fcntl.h>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -27,6 +28,8 @@
 
 #include "gtest/gtest.h"
 #include "iremote_stub.h"
+#include "thread/thread_manager.h"
+#include "udmf_fuse_backend_loader.h"
 #include "udmf_fuse_controller.h"
 #include "udmf_fuse_lowlevel_mock.h"
 #include "udmf_fuse_mount_adapter_mock.h"
@@ -205,12 +208,18 @@ public:
     {
         UdmfFuseMountAdapterMock::Reset();
         UdmfFuseMountAdapterMock::mountStatus = 0;
-        manager_.SetExecutor(nullptr);
         provider_ = new TddProvider();
+        backend_ = UdmfFuseBackendLoader::Load();
+        ASSERT_NE(backend_, nullptr);
+        manager_.SetExecutor(executor_);
     }
 
     void TearDown() override
     {
+        if (backend_ == nullptr) {
+            backend_ = UdmfFuseBackendLoader::Load();
+        }
+        ASSERT_NE(backend_, nullptr);
         provider_->pendingCallback = nullptr;
         UdmfFuseMountAdapterMock::unmountStatus = 0;
         for (const auto &id : ownedSessions_) {
@@ -221,15 +230,8 @@ public:
             }
             manager_.Remove(id);
         }
-        // Release a retained controller after a draining session closed without an executor.
-        UdmfFuseSessionManager::SessionInfo cleanup;
-        cleanup.userId = TEST_USER;
-        cleanup.sourceTokenId = SOURCE_TOKEN;
-        cleanup.generation = 1;
-        cleanup.root = MakeFile(0);
-        cleanup.provider = provider_->AsObject();
-        (void)manager_.Register("tdd-cleanup-probe", cleanup);
-        manager_.Remove("tdd-cleanup-probe");
+        backend_->retryUnmounts();
+        manager_.SetExecutor(nullptr);
         UdmfFuseMountAdapterMock::Reset();
     }
 
@@ -270,6 +272,8 @@ protected:
         return alias == 0 ? 0 : Lookup(alias, info.root.name.c_str());
     }
 
+    std::shared_ptr<ExecutorPool> executor_ = std::make_shared<ExecutorPool>(6, 1);
+    std::shared_ptr<const UdmfFuseBackend> backend_;
     FuseLowlevelMock mock_;
     UdmfFuseSessionManager &manager_ = UdmfFuseSessionManager::GetInstance();
     sptr<TddProvider> provider_;
@@ -515,6 +519,29 @@ HWTEST_F(UdmfFuseTddTest, Activate_ControllerFailure_UnmountAndAllowRetry, TestS
 }
 
 /**
+ * @tc.name: Activate_ReservedNameCharacters_EncodeUriAndKeepFileName
+ * @tc.desc: Verify that a literal escape sequence and URI delimiters remain part of the file name.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Activate_ReservedNameCharacters_EncodeUriAndKeepFileName, TestSize.Level0)
+{
+    const std::string sessionId = "tdd-session";
+    ASSERT_EQ(Register(MakeFile(7, "a%2Fb1111 #?.txt"), sessionId), 0);
+    ASSERT_EQ(manager_.Activate(sessionId, TARGET_TOKEN, TARGET_UID, TARGET_UID, uri_), 0);
+
+    UdmfFuseSessionManager::SessionInfo session;
+    ASSERT_TRUE(manager_.Get(sessionId, session));
+    const std::string expected = "file://" + UdmfFuseSessionManager::GetAppMountPoint() + "/" + session.alias +
+        "/a%252Fb1111%20%23%3F.txt";
+    EXPECT_EQ(uri_, expected);
+    EXPECT_NE(RootInode(sessionId), 0u);
+
+    std::string repeatedUri;
+    EXPECT_EQ(manager_.Activate(sessionId, TARGET_TOKEN, TARGET_UID, TARGET_UID, repeatedUri), 0);
+    EXPECT_EQ(repeatedUri, expected);
+}
+
+/**
  * @tc.name: Activate_RepeatForSameTarget_ReuseUriAndMount
  * @tc.desc: Verify repeat activation is idempotent and another application cannot take over the session.
  * @tc.type: FUNC
@@ -583,6 +610,138 @@ HWTEST_F(UdmfFuseTddTest, Remove_OpenSession_DrainUntilLastClose, TestSize.Level
 }
 
 /**
+ * @tc.name: RetryUnmounts_ExpiredDrainingHandle_ReleaseQuotaAndRecover
+ * @tc.desc: Verify a held handle cannot keep a draining session past its grace period.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseTddTest, RetryUnmounts_ExpiredDrainingHandle_ReleaseQuotaAndRecover, TestSize.Level0)
+{
+    ASSERT_EQ(ActivateFile(), 0);
+    ASSERT_EQ(manager_.AcquireOpen("tdd-session", TARGET_UID), 0);
+    ASSERT_TRUE(manager_.Remove("tdd-session"));
+    backend_->retryUnmounts();
+    UdmfFuseSessionManager::SessionInfo session;
+    ASSERT_TRUE(manager_.Get("tdd-session", session));
+    EXPECT_EQ(session.state, UdmfFuseSessionManager::State::DRAINING);
+    {
+        std::lock_guard<std::mutex> lock(manager_.mutex_);
+        manager_.sessions_.at("tdd-session").drainDeadline = std::chrono::steady_clock::now();
+    }
+
+    backend_->retryUnmounts();
+
+    EXPECT_FALSE(manager_.Get("tdd-session", session));
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
+    EXPECT_EQ(provider_->cancelCalls, 1u);
+    manager_.ReleaseOpen("tdd-session");
+    EXPECT_EQ(ActivateFile(), 0);
+}
+
+/**
+ * @tc.name: RetryUnmounts_FailedController_RebuildMountForNextDrag
+ * @tc.desc: Verify failure recovery removes the old active session even when it has an open handle.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseTddTest, RetryUnmounts_FailedController_RebuildMountForNextDrag, TestSize.Level0)
+{
+    ASSERT_EQ(ActivateFile(), 0);
+    ASSERT_EQ(manager_.AcquireOpen("tdd-session", TARGET_UID), 0);
+    auto *controller = static_cast<UdmfFuseController *>(mock_.userdata);
+    ASSERT_NE(controller, nullptr);
+    {
+        std::lock_guard<std::mutex> lock(controller->mutex_);
+        controller->loopState_ = UdmfFuseController::LoopState::FAILED;
+    }
+
+    backend_->retryUnmounts();
+
+    UdmfFuseSessionManager::SessionInfo session;
+    EXPECT_FALSE(manager_.Get("tdd-session", session));
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
+    EXPECT_EQ(mock_.destroyed.load(), 1u);
+    ASSERT_EQ(ActivateFile(), 0);
+    auto request = mock_.MakeRequest(TARGET_UID);
+    mock_.operations.read(request.Handle(), RootInode(), 1, 0, nullptr);
+    EXPECT_EQ(request.error, 0);
+    EXPECT_EQ(request.bytes.size(), 1u);
+}
+
+/**
+ * @tc.name: Activate_SlowMount_KeepSessionQueriesResponsive
+ * @tc.desc: Verify that waiting for Storage does not hold the session mutex.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseTddTest, Activate_SlowMount_KeepSessionQueriesResponsive, TestSize.Level0)
+{
+    ASSERT_EQ(Register(MakeFile()), 0);
+    std::promise<void> mountEntered;
+    std::promise<void> allowMount;
+    auto entered = mountEntered.get_future();
+    auto proceed = allowMount.get_future();
+    UdmfFuseMountAdapterMock::beforeMount = [&mountEntered, &proceed] {
+        mountEntered.set_value();
+        proceed.wait();
+    };
+    auto activation = std::async(std::launch::async, [&manager = manager_, &uri = uri_] {
+        return manager.Activate("tdd-session", TARGET_TOKEN, TARGET_UID, TARGET_UID, uri);
+    });
+    constexpr std::chrono::seconds waitTimeout(1);
+    EXPECT_EQ(entered.wait_for(waitTimeout), std::future_status::ready);
+    auto query = std::async(std::launch::async, [&manager = manager_] {
+        UdmfFuseSessionMetadata metadata{};
+        return manager.GetMetadata("tdd-session", metadata);
+    });
+    EXPECT_EQ(query.wait_for(waitTimeout), std::future_status::ready);
+    allowMount.set_value();
+    EXPECT_TRUE(query.get());
+    EXPECT_EQ(activation.get(), 0);
+}
+
+/**
+ * @tc.name: Activate_AuthorizationDenied_RollBackAndAllowRetry
+ * @tc.desc: Verify authorization is called after mounting and rejection preserves pending metadata for a retry.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfFuseTddTest, Activate_AuthorizationDenied_RollBackAndAllowRetry, TestSize.Level0)
+{
+    const std::string sessionId = "tdd-session";
+    ASSERT_EQ(Register(MakeDirectory(2), sessionId), 0);
+    bool authorizedCalled = false;
+    auto rejectAuthorization = [&authorizedCalled, &manager = manager_, &sessionId] {
+        authorizedCalled = true;
+        EXPECT_EQ(UdmfFuseMountAdapterMock::mounts, 2u);
+        EXPECT_EQ(manager.AcquireOpen(sessionId, TARGET_UID), -ESTALE);
+        return false;
+    };
+    UdmfFuseActivationRequest request{ sessionId, TARGET_TOKEN, TARGET_UID, TARGET_UID, rejectAuthorization };
+
+    UdmfFuseMountAdapterMock::mountStatus = -EIO;
+    EXPECT_EQ(manager_.Activate(request, uri_), -EIO);
+    EXPECT_FALSE(authorizedCalled);
+
+    UdmfFuseMountAdapterMock::mountStatus = 0;
+    EXPECT_EQ(manager_.Activate(request, uri_), -EACCES);
+    EXPECT_TRUE(authorizedCalled);
+    EXPECT_TRUE(uri_.empty());
+    UdmfFuseSessionManager::SessionInfo session;
+    ASSERT_TRUE(manager_.Get(sessionId, session));
+    EXPECT_EQ(session.state, UdmfFuseSessionManager::State::PENDING_DROP);
+    EXPECT_EQ(session.root.subItems.size(), 2u);
+    EXPECT_EQ(provider_->cancelCalls, 0u);
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
+    ASSERT_EQ(manager_.Activate(sessionId, TARGET_TOKEN, TARGET_UID, TARGET_UID, uri_), 0);
+
+    request.authorizeUris = [] { return false; };
+    EXPECT_EQ(manager_.Activate(request, uri_), -EACCES);
+    ASSERT_TRUE(manager_.Get(sessionId, session));
+    EXPECT_EQ(session.state, UdmfFuseSessionManager::State::ACTIVE);
+}
+
+/**
  * @tc.name: Remove_PendingAndRepeatedRemoval_ReleaseQuotaWithoutMount
  * @tc.desc: Verify pending removal is idempotent and releases per-source capacity.
  * @tc.type: FUNC
@@ -619,6 +778,47 @@ HWTEST_F(UdmfFuseTddTest, ProviderDeath_ActiveSession_RemoveAndUnmount, TestSize
 }
 
 /**
+ * @tc.name: Remove_OnExecutorWorker_KeepPoolOwnershipWithService
+ * @tc.desc: Verify an active controller can be stopped on the service executor without owning the pool.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Remove_OnExecutorWorker_KeepPoolOwnershipWithService, TestSize.Level0)
+{
+    ASSERT_EQ(ActivateFile(), 0);
+    manager_.SetExecutor(nullptr);
+    EXPECT_EQ(executor_.use_count(), 1);
+
+    auto removal = std::make_shared<std::promise<bool>>();
+    auto removed = removal->get_future();
+    ASSERT_NE(executor_->Execute([manager = &manager_, removal] {
+        removal->set_value(manager->Remove("tdd-session"));
+    }), ExecutorPool::INVALID_TASK_ID);
+    ASSERT_EQ(removed.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(removed.get());
+    EXPECT_EQ(mock_.destroyed.load(), 1u);
+}
+
+/**
+ * @tc.name: Activate_SmallServicePool_KeepCapacityForServiceWork
+ * @tc.desc: Verify mount admission leaves room for the timer and ordinary tasks in a small shared pool.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Activate_SmallServicePool_KeepCapacityForServiceWork, TestSize.Level0)
+{
+    auto &threads = DistributedData::ThreadManager::GetInstance();
+    const auto minThreads = threads.GetMinThreadNum();
+    const auto maxThreads = threads.GetMaxThreadNum();
+    const auto ipcThreads = threads.GetIpcThreadNum();
+    threads.Initialize(1, 2, ipcThreads);
+    const int32_t ret = ActivateFile();
+    threads.Initialize(minThreads, maxThreads, ipcThreads);
+
+    EXPECT_EQ(ret, -EAGAIN);
+    EXPECT_EQ(UdmfFuseMountAdapterMock::mounts, 0u);
+    EXPECT_EQ(manager_.Activate("tdd-session", TARGET_TOKEN, TARGET_UID, TARGET_UID, uri_), 0);
+}
+
+/**
  * @tc.name: Start_InvalidDescriptor_ReturnBadFd
  * @tc.desc: Verify invalid input does not create a FUSE session.
  * @tc.type: FUNC
@@ -627,7 +827,7 @@ HWTEST_F(UdmfFuseTddTest, ProviderDeath_ActiveSession_RemoveAndUnmount, TestSize
 HWTEST_F(UdmfFuseTddTest, Start_InvalidDescriptor_ReturnBadFd, TestSize.Level0)
 {
     UdmfFuseController controller(TEST_USER);
-    EXPECT_EQ(controller.Start(-1), -EBADF);
+    EXPECT_EQ(controller.Start(-1, executor_), -EBADF);
     EXPECT_EQ(mock_.created.load(), 0u);
 }
 
@@ -643,7 +843,7 @@ HWTEST_F(UdmfFuseTddTest, Start_SessionCreationFailure_CloseTransferredFd, TestS
     int fd = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(fd, 0);
     mock_.failSession = true;
-    EXPECT_EQ(controller.Start(fd), -ENOMEM);
+    EXPECT_EQ(controller.Start(fd, executor_), -ENOMEM);
     EXPECT_EQ(fcntl(fd, F_GETFD), -1);
     EXPECT_EQ(errno, EBADF);
 }
@@ -660,7 +860,7 @@ HWTEST_F(UdmfFuseTddTest, Start_CustomIoFailure_DestroySessionAndCloseFd, TestSi
     int fd = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(fd, 0);
     mock_.customIoStatus = -EIO;
-    EXPECT_EQ(controller.Start(fd), -EIO);
+    EXPECT_EQ(controller.Start(fd, executor_), -EIO);
     EXPECT_EQ(mock_.created.load(), 1u);
     EXPECT_EQ(mock_.destroyed.load(), 1u);
     EXPECT_EQ(fcntl(fd, F_GETFD), -1);
@@ -678,7 +878,7 @@ HWTEST_F(UdmfFuseTddTest, Start_LoopConfigurationFailure_ReturnNoMemory, TestSiz
     int fd = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(fd, 0);
     mock_.failLoopConfig = true;
-    EXPECT_EQ(controller.Start(fd), -ENOMEM);
+    EXPECT_EQ(controller.Start(fd, executor_), -ENOMEM);
     EXPECT_EQ(mock_.created.load(), mock_.destroyed.load());
 }
 
@@ -694,7 +894,7 @@ HWTEST_F(UdmfFuseTddTest, Start_LoopFailure_ReturnOriginalError, TestSize.Level0
     int fd = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(fd, 0);
     mock_.loopStatus = -EIO;
-    EXPECT_EQ(controller.Start(fd), -EIO);
+    EXPECT_EQ(controller.Start(fd, executor_), -EIO);
     EXPECT_EQ(mock_.created.load(), mock_.destroyed.load());
 }
 
@@ -710,8 +910,40 @@ HWTEST_F(UdmfFuseTddTest, Start_InitializationTimeout_StopLoopAndCloseSession, T
     int fd = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(fd, 0);
     mock_.initialize = false;
-    EXPECT_EQ(controller.Start(fd), -ETIMEDOUT);
+    EXPECT_EQ(controller.Start(fd, executor_), -ETIMEDOUT);
     EXPECT_EQ(mock_.created.load(), mock_.destroyed.load());
+}
+
+/**
+ * @tc.name: Start_ExecutorBusy_CancelQueuedLoopAndAllowRetry
+ * @tc.desc: Verify a queued loop times out safely and cannot run after the controller is stopped.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Start_ExecutorBusy_CancelQueuedLoopAndAllowRetry, TestSize.Level1)
+{
+    auto executor = std::make_shared<ExecutorPool>(1, 1);
+    auto workerStarted = std::make_shared<std::promise<void>>();
+    auto started = workerStarted->get_future();
+    std::promise<void> releaseWorker;
+    auto release = releaseWorker.get_future().share();
+    ASSERT_NE(executor->Execute([workerStarted, release] {
+        workerStarted->set_value();
+        release.wait();
+    }), ExecutorPool::INVALID_TASK_ID);
+
+    UdmfFuseController controller(TEST_USER);
+    int fd = eventfd(0, EFD_CLOEXEC);
+    EXPECT_GE(fd, 0);
+    EXPECT_EQ(started.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_EQ(controller.Start(fd, executor), -ETIMEDOUT);
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(mock_.created.load(), mock_.destroyed.load());
+    releaseWorker.set_value();
+    int nextFd = eventfd(0, EFD_CLOEXEC);
+    ASSERT_GE(nextFd, 0);
+    EXPECT_EQ(controller.Start(nextFd, executor), 0);
+    controller.Stop();
+    EXPECT_EQ(mock_.destroyed.load(), 2u);
 }
 
 /**
@@ -725,10 +957,10 @@ HWTEST_F(UdmfFuseTddTest, Start_AlreadyRunning_RejectAndReleaseNewResources, Tes
     UdmfFuseController controller(TEST_USER);
     int first = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(first, 0);
-    ASSERT_EQ(controller.Start(first), 0);
+    ASSERT_EQ(controller.Start(first, executor_), 0);
     int second = eventfd(0, EFD_CLOEXEC);
     ASSERT_GE(second, 0);
-    EXPECT_EQ(controller.Start(second), -EALREADY);
+    EXPECT_EQ(controller.Start(second, executor_), -EALREADY);
     EXPECT_EQ(fcntl(second, F_GETFD), -1);
     EXPECT_GE(fcntl(first, F_GETFD), 0);
     controller.Stop();
@@ -753,7 +985,9 @@ HWTEST_F(UdmfFuseTddTest, AddSession_InvalidOptionsAndStoppedController_Reject, 
     options.alias = "alias";
     EXPECT_EQ(controller.AddSession(options, path), -EINVAL);
     options.provider = provider_->AsObject();
-    options.root = MakeFile();
+    EXPECT_EQ(controller.AddSession(options, path), -EINVAL);
+    const auto root = MakeFile();
+    options.root = &root;
     EXPECT_EQ(controller.AddSession(options, path), -ENODEV);
     EXPECT_TRUE(path.empty());
 }
@@ -1599,7 +1833,8 @@ HWTEST_F(UdmfFuseTddTest, AddSession_DuplicateIdOrAlias_KeepExistingTree, TestSi
     ASSERT_EQ(ActivateFile(), 0);
     UdmfFuseSessionManager::SessionInfo session;
     ASSERT_TRUE(manager_.Get("tdd-session", session));
-    UdmfFuseController::SessionOptions options{ "tdd-session", session.alias, MakeFile(),
+    const auto root = MakeFile();
+    UdmfFuseController::SessionOptions options{ "tdd-session", session.alias, &root,
         provider_->AsObject(), TARGET_UID, TARGET_UID };
     auto *controller = static_cast<UdmfFuseController *>(mock_.userdata);
     std::string path;
@@ -1621,14 +1856,14 @@ HWTEST_F(UdmfFuseTddTest, AddSession_DuplicateChild_RollBackPartialTree, TestSiz
     ASSERT_EQ(ActivateFile(), 0);
     auto root = MakeDirectory(2);
     root.subItems[1].name = root.subItems[0].name;
-    UdmfFuseController::SessionOptions options{ "partial", "partial-alias", root,
+    UdmfFuseController::SessionOptions options{ "partial", "partial-alias", &root,
         provider_->AsObject(), TARGET_UID, TARGET_UID };
     auto *controller = static_cast<UdmfFuseController *>(mock_.userdata);
     std::string path;
     EXPECT_EQ(controller->AddSession(options, path), -EEXIST);
     EXPECT_EQ(Lookup(FUSE_ROOT_ID, "partial-alias"), 0u);
     EXPECT_NE(RootInode(), 0u);
-    options.root = MakeDirectory(2);
+    root = MakeDirectory(2);
     EXPECT_EQ(controller->AddSession(options, path), 0);
     EXPECT_EQ(path, "partial-alias/directory");
     controller->RemoveSession("partial");
@@ -1674,6 +1909,9 @@ HWTEST_F(UdmfFuseTddTest, Directory_LargeTree_Enumerate600FilesWithoutRemoteStat
 {
     ASSERT_EQ(Register(MakeDirectory(600)), 0);
     ASSERT_EQ(manager_.Activate("tdd-session", TARGET_TOKEN, TARGET_UID, TARGET_UID, uri_), 0);
+    UdmfFuseSessionManager::SessionInfo session;
+    ASSERT_TRUE(manager_.Get("tdd-session", session));
+    EXPECT_TRUE(session.root.subItems.empty());
     auto inode = RootInode();
     auto request = mock_.MakeRequest(TARGET_UID);
     mock_.operations.readdirplus(request.Handle(), inode, 65536, 0, nullptr);
@@ -1750,22 +1988,70 @@ HWTEST_F(UdmfFuseTddTest, Remove_ThenNewDrag_ReadFreshData, TestSize.Level0)
 }
 
 /**
- * @tc.name: Unmount_Failure_RetryThroughLaterCleanup
- * @tc.desc: Verify a failed unmount can be retried without mounting a duplicate controller.
+ * @tc.name: UnloadIfIdle_PendingSessionAndCallerReference_ReloadForNextDrag
+ * @tc.desc: Verify a pending drag and a caller reference each keep the library loaded.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(UdmfFuseTddTest, Unmount_Failure_RetryThroughLaterCleanup, TestSize.Level0)
+HWTEST_F(UdmfFuseTddTest, UnloadIfIdle_PendingSessionAndCallerReference_ReloadForNextDrag, TestSize.Level0)
+{
+    ASSERT_EQ(Register(MakeFile()), 0);
+    backend_.reset();
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_ = UdmfFuseBackendLoader::GetLoaded();
+    ASSERT_NE(backend_, nullptr);
+    manager_.Remove("tdd-session");
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_.reset();
+    EXPECT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+    EXPECT_EQ(UdmfFuseBackendLoader::GetLoaded(), nullptr);
+
+    backend_ = UdmfFuseBackendLoader::Load();
+    ASSERT_NE(backend_, nullptr);
+    manager_.SetExecutor(executor_);
+    ASSERT_EQ(ActivateFile(), 0);
+    auto request = mock_.MakeRequest(TARGET_UID);
+    mock_.operations.read(request.Handle(), RootInode(), 1, 0, nullptr);
+    EXPECT_EQ(request.error, 0);
+    EXPECT_EQ(request.bytes, (std::vector<uint8_t>{ 0 }));
+}
+
+/**
+ * @tc.name: Unmount_Failure_IdleRetryReleasesBackend
+ * @tc.desc: Verify cleanup can retry a failed unmount without a new drag.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Unmount_Failure_IdleRetryReleasesBackend, TestSize.Level0)
+{
+    ASSERT_EQ(ActivateFile(), 0);
+    UdmfFuseMountAdapterMock::unmountStatus = -EIO;
+    manager_.Remove("tdd-session");
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
+    backend_.reset();
+    EXPECT_FALSE(UdmfFuseBackendLoader::UnloadIfIdle());
+    backend_ = UdmfFuseBackendLoader::GetLoaded();
+    ASSERT_NE(backend_, nullptr);
+    UdmfFuseMountAdapterMock::unmountStatus = 0;
+    backend_->retryUnmounts();
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 2u);
+    backend_.reset();
+    EXPECT_TRUE(UdmfFuseBackendLoader::UnloadIfIdle());
+}
+
+/**
+ * @tc.name: Unmount_Failure_NextDropRecoversMount
+ * @tc.desc: Verify a new drop retries the old unmount before mounting again.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UdmfFuseTddTest, Unmount_Failure_NextDropRecoversMount, TestSize.Level0)
 {
     ASSERT_EQ(ActivateFile(), 0);
     UdmfFuseMountAdapterMock::unmountStatus = -EIO;
     manager_.Remove("tdd-session");
     EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 1u);
     UdmfFuseMountAdapterMock::unmountStatus = 0;
-    ASSERT_EQ(Register(MakeFile(), "unmount-retry"), 0);
-    manager_.Remove("unmount-retry");
-    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 2u);
     EXPECT_EQ(ActivateFile(), 0);
+    EXPECT_EQ(UdmfFuseMountAdapterMock::unmounts, 2u);
     EXPECT_EQ(UdmfFuseMountAdapterMock::mounts, 2u);
 }
 
@@ -1817,9 +2103,13 @@ HWTEST_F(UdmfFuseTddTest, Read_MissingCallback_TimeoutAndRecoverNextRead, TestSi
     ASSERT_EQ(ActivateFile(), 0);
     provider_->suppressCallback = true;
     auto inode = RootInode();
+    struct fuse_file_info info {};
+    auto openRequest = mock_.MakeRequest(TARGET_UID);
+    mock_.operations.open(openRequest.Handle(), inode, &info);
+    ASSERT_EQ(openRequest.error, 0);
     auto request = mock_.MakeRequest(TARGET_UID);
     // This Level2 case intentionally waits for the production 30-second deadline.
-    mock_.operations.read(request.Handle(), inode, 1, 0, nullptr);
+    mock_.operations.read(request.Handle(), inode, 1, 0, &info);
     EXPECT_EQ(request.error, ETIMEDOUT);
     EXPECT_TRUE(request.bytes.empty());
     ASSERT_NE(provider_->pendingCallback, nullptr);
@@ -1829,8 +2119,11 @@ HWTEST_F(UdmfFuseTddTest, Read_MissingCallback_TimeoutAndRecoverNextRead, TestSi
     EXPECT_TRUE(request.bytes.empty());
     provider_->suppressCallback = false;
     auto retry = mock_.MakeRequest(TARGET_UID);
-    mock_.operations.read(retry.Handle(), inode, 1, 0, nullptr);
+    mock_.operations.read(retry.Handle(), inode, 1, 0, &info);
     EXPECT_EQ(retry.error, 0);
     EXPECT_EQ(retry.bytes, (std::vector<uint8_t>{ 0 }));
+    auto releaseRequest = mock_.MakeRequest(TARGET_UID);
+    mock_.operations.release(releaseRequest.Handle(), inode, &info);
+    EXPECT_EQ(releaseRequest.error, 0);
 }
 } // namespace OHOS::UDMF
