@@ -18,6 +18,7 @@
 namespace OHOS {
 namespace DistributedData {
 using namespace DistributedDB;
+bool DBStoreMock::metaSyncComplete_ = false;
 DBStatus DBStoreMock::Get(const Key &key, Value &value) const
 {
     return Get(entries_, key, value);
@@ -382,7 +383,20 @@ DBStatus DBStoreMock::Sync(const DeviceSyncOption &option, const DeviceSyncProce
 DBStatus DBStoreMock::Sync(const DeviceSyncOption &option,
     const std::function<void(const std::map<std::string, DBStatus> &devicesMap)> &onComplete)
 {
-    return NOT_SUPPORT;
+    if (!metaSyncComplete_) {
+        return NOT_SUPPORT;
+    }
+    std::map<std::string, DBStatus> devicesMap;
+    for (const auto &device : option.devices) {
+        devicesMap[device] = OK;
+    }
+    onComplete(devicesMap);
+    return OK;
+}
+
+void DBStoreMock::SetMetaSyncComplete(bool enable)
+{
+    metaSyncComplete_ = enable;
 }
 
 DBStatus DBStoreMock::CancelSync(uint32_t syncId)

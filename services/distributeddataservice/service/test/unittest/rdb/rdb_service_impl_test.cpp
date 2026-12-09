@@ -1,5 +1,5 @@
-/*
- * Copyright (c) 2025 Huawei Device Co., Ltd.
+/**
+ * Copyright (c) 2025-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -39,6 +39,7 @@
 #include "metadata/special_channel_data.h"
 #include "metadata/store_debug_info.h"
 #include "metadata/store_meta_data_local.h"
+#include "metadata/user_meta_data.h"
 #include "mock/db_store_mock.h"
 #include "mock/device_manager_adapter_mock.h"
 #include "mock/device_matrix_mock.h"
@@ -556,7 +557,7 @@ HWTEST_F(RdbServiceImplTest, IsNeedMetaSync001, TestSize.Level0)
 
 /**
  * @tc.name: IsNeedMetaSync002
- * @tc.desc: Test IsNeedMetaSync when LoadMeta fails for StoreMetaData.
+ * @tc.desc: Test IsNeedMetaSync when the active user's store meta exists on the remote device.
  * @tc.type: FUNC
  * @tc.require:
  * @tc.author: zhaojh
@@ -568,13 +569,229 @@ HWTEST_F(RdbServiceImplTest, IsNeedMetaSync002, TestSize.Level0)
     auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
 
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKeyWithoutPath(), metaData_, false), true);
     std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
     RdbServiceImpl service;
     bool result = service.IsNeedMetaSync(metaData_, devices);
 
     EXPECT_EQ(result, false);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync003
+ * @tc.desc: Test IsNeedMetaSync when CapMetaData is not loaded on the remote device.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync003, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    // IsNeedMetaSync002 does not delete the cap meta, remove it so LoadMeta of CapMetaRow fails.
+    auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end())), true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKeyWithoutPath(), metaData_, false), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync004
+ * @tc.desc: Test IsNeedMetaSync when UserMetaData is not loaded on the remote device.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync004, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    CapMetaData capMetaData;
+    auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKeyWithoutPath(), metaData_, false), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync005
+ * @tc.desc: Test IsNeedMetaSync when the inactive user's store meta exists but the active user's is missing.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync005, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    CapMetaData capMetaData;
+    auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    // The inactive user owns the saved store meta while the active user does not, so the
+    // inactive user must be skipped and no active user's meta can be found.
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), false));
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user) + 1, true));
+    auto userKey = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKeyWithoutPath(), metaData_, false), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync006
+ * @tc.desc: Test IsNeedMetaSync when the remote device has an empty user list.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync006, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    CapMetaData capMetaData;
+    auto capKey = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    auto userKey = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId) };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end())), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync007
+ * @tc.desc: Test IsNeedMetaSync with multiple devices: the first device is not ready while the
+ *           second one is. The not-ready device must conclude the scan instead of being
+ *           overwritten by the ready one, so meta sync is still needed.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync007, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCE")).WillRepeatedly(Return("ABCE"));
+    CapMetaData capMetaData;
+    auto capKeyA = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKeyA.begin(), capKeyA.end()), capMetaData), true);
+    auto capKeyB = CapMetaRow::GetKeyFor("ABCE");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKeyB.begin(), capKeyB.end()), capMetaData), true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKeyA = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKeyA, userMetaData), true);
+    UserMetaData userMetaDataB;
+    userMetaDataB.deviceId = "ABCE";
+    userMetaDataB.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKeyB = UserMetaRow::GetKeyFor("ABCE");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKeyB, userMetaDataB), true);
+
+    // "ABCD" is missing the store meta of its active user while "ABCE" owns a saved one.
+    auto storeMetaB = metaData_;
+    storeMetaB.deviceId = "ABCE";
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(storeMetaB.GetKeyWithoutPath(), storeMetaB, false), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId),
+        DmAdapter::GetInstance().ToUUID("ABCE") };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    // The first device is not ready, so the result must stay true instead of being overwritten
+    // by the ready second device.
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKeyA), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKeyB), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKeyA.begin(), capKeyA.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKeyB.begin(), capKeyB.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(storeMetaB.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: IsNeedMetaSync008
+ * @tc.desc: Test IsNeedMetaSync with multiple devices: the first device is ready while the
+ *           second one is not. The ready device must let the scan continue to the next device,
+ *           which is not ready, so meta sync is needed.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, IsNeedMetaSync008, TestSize.Level0)
+{
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCD")).WillRepeatedly(Return("ABCD"));
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID("ABCE")).WillRepeatedly(Return("ABCE"));
+    CapMetaData capMetaData;
+    auto capKeyA = CapMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKeyA.begin(), capKeyA.end()), capMetaData), true);
+    auto capKeyB = CapMetaRow::GetKeyFor("ABCE");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKeyB.begin(), capKeyB.end()), capMetaData), true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = metaData_.deviceId;
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKeyA = UserMetaRow::GetKeyFor(metaData_.deviceId);
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKeyA, userMetaData), true);
+    UserMetaData userMetaDataB;
+    userMetaDataB.deviceId = "ABCE";
+    userMetaDataB.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKeyB = UserMetaRow::GetKeyFor("ABCE");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKeyB, userMetaDataB), true);
+
+    // "ABCD" owns a saved store meta while "ABCE" is missing the store meta of its active user.
+    auto storeMetaA = metaData_;
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(storeMetaA.GetKeyWithoutPath(), storeMetaA, false), true);
+    std::vector<std::string> devices = { DmAdapter::GetInstance().ToUUID(metaData_.deviceId),
+        DmAdapter::GetInstance().ToUUID("ABCE") };
+    RdbServiceImpl service;
+    bool result = service.IsNeedMetaSync(metaData_, devices);
+
+    // The ready first device must not stop the scan: the second device is not ready, so meta
+    // sync is still needed.
+    EXPECT_EQ(result, true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKeyA), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKeyB), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKeyA.begin(), capKeyA.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKeyB.begin(), capKeyB.end())), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(storeMetaA.GetKeyWithoutPath(), false), true);
 }
 
 /**
@@ -4079,6 +4296,11 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
     CapMetaData capMetaData;
     auto capKey = CapMetaRow::GetKeyFor("device_uuid");
     EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(std::string(capKey.begin(), capKey.end()), capMetaData), true);
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(savedMeta.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
     EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
         .WillRepeatedly(Return("device_uuid"));
     auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
@@ -4106,9 +4328,112 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
 
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(savedMeta.GetKeyWithoutPath(), false), true);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(std::string(capKey.begin(), capKey.end()), true), true);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
 
     // Restore dbStatus_ to avoid affecting other tests
     dbStatus_ = E_OK;
+}
+
+/**
+ * @tc.name: GetSyncTask_003
+ * @tc.desc: Test GetSyncTask when the meta sync path completes and the data sync fails.
+ *           Covers the complete callback branch: status != E_OK always reports via
+ *           HandleSyncError, no longer gated by option.enableErrorDetail.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, GetSyncTask_003, TestSize.Level0)
+{
+    dbStatus_ = GeneralError::E_ERROR;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+
+    // Make the meta store complete device sync successfully, so the metadata sync path
+    // invokes the complete callback (the default mock returns NOT_SUPPORT without callback).
+    dbStoreMock_->SetMetaSyncComplete(true);
+
+    // Only UserMetaData exists on the remote device: IsNeedMetaSync returns true (no
+    // CapMetaData) while SyncStoreMeta still has keys, so the complete callback is invoked.
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
+        .WillRepeatedly(Return("device_uuid"));
+    auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
+    BDeviceMatrix::deviceMatrix = deviceMatrixMock;
+    EXPECT_CALL(*deviceMatrixMock, GetRemoteMask(testing::A<const std::string &>(), testing::_))
+        .WillRepeatedly(testing::Return(std::make_pair(true, static_cast<uint16_t>(0))));
+
+    RdbServiceImpl service;
+    RdbService::Option option;
+    option.mode = DistributedData::GeneralStore::AUTO_SYNC_MODE;
+    PredicatesMemo predicates;
+    predicates.devices_ = { "device1" };
+
+    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    ASSERT_NE(task, nullptr);
+    auto result = task();
+    // The metadata sync succeeds and the complete callback observes the data sync failure
+    // (dbStatus_ is E_ERROR), so HandleSyncError is invoked even without enableErrorDetail.
+    EXPECT_EQ(result, RDB_OK);
+
+    // Restore the meta sync behavior, device matrix and db status for other tests.
+    BDeviceMatrix::deviceMatrix = nullptr;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    dbStoreMock_->SetMetaSyncComplete(false);
+    dbStatus_ = E_OK;
+}
+
+/**
+ * @tc.name: GetSyncTask_004
+ * @tc.desc: Test GetSyncTask when the meta sync path completes and the data sync succeeds.
+ *           Covers the complete callback branch: status == E_OK skips HandleSyncError.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: zhaojh
+ */
+HWTEST_F(RdbServiceImplTest, GetSyncTask_004, TestSize.Level0)
+{
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+
+    // Make the meta store complete device sync successfully, so the metadata sync path
+    // invokes the complete callback (the default mock returns NOT_SUPPORT without callback).
+    dbStoreMock_->SetMetaSyncComplete(true);
+
+    UserMetaData userMetaData;
+    userMetaData.deviceId = "device_uuid";
+    userMetaData.users.push_back(UserStatus(std::stoi(metaData_.user), true));
+    auto userKey = UserMetaRow::GetKeyFor("device_uuid");
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(userKey, userMetaData), true);
+
+    EXPECT_CALL(*deviceManagerAdapterMock, ToUUID(testing::A<const std::string &>()))
+        .WillRepeatedly(Return("device_uuid"));
+    auto deviceMatrixMock = std::make_shared<OHOS::DistributedData::DeviceMatrixMock>();
+    BDeviceMatrix::deviceMatrix = deviceMatrixMock;
+    EXPECT_CALL(*deviceMatrixMock, GetRemoteMask(testing::A<const std::string &>(), testing::_))
+        .WillRepeatedly(testing::Return(std::make_pair(true, static_cast<uint16_t>(0))));
+
+    RdbServiceImpl service;
+    RdbService::Option option;
+    option.mode = DistributedData::GeneralStore::AUTO_SYNC_MODE;
+    PredicatesMemo predicates;
+    predicates.devices_ = { "device1" };
+
+    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    ASSERT_NE(task, nullptr);
+    auto result = task();
+    // Both the metadata sync and the data sync succeed, no error is reported.
+    EXPECT_EQ(result, RDB_OK);
+
+    // Restore the meta sync behavior and device matrix for other tests.
+    BDeviceMatrix::deviceMatrix = nullptr;
+    AutoCache::GetInstance().CloseStore(metaData_.tokenId, metaData_.dataDir, metaData_.storeId);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(userKey), true);
+    dbStoreMock_->SetMetaSyncComplete(false);
 }
 
 /**
