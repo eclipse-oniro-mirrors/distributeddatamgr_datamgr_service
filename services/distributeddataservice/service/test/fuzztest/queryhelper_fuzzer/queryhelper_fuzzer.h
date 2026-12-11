@@ -13,9 +13,9 @@
  * limitations under the License.
  */
 
-#ifndef KVDBSERVICESTUBCONCURRENT_FUZZER_H
-#define KVDBSERVICESTUBCONCURRENT_FUZZER_H
+#ifndef QUERYHELPER_FUZZER_H
+#define QUERYHELPER_FUZZER_H
 
-#define FUZZ_PROJECT_NAME "kvdbservicestubconcurrent_fuzzer"
+#define FUZZ_PROJECT_NAME "queryhelper_fuzzer"
 
-#endif // KVDBSERVICESTUBCONCURRENT_FUZZER_H
+#endif // QUERYHELPER_FUZZER_H

@@ -1519,6 +1519,46 @@ HWTEST_F(KVDBGeneralStoreTest, SaveChangeDataInsertTest, TestSize.Level0)
 }
 
 /**
+* @tc.name: SaveChangeDataNullStoreTest
+* @tc.desc: Test SaveChangeData returns early when store_ is nullptr
+* @tc.type: FUNC
+* @tc.author: agent
+*/
+HWTEST_F(KVDBGeneralStoreTest, SaveChangeDataNullStoreTest, TestSize.Level0)
+{
+    auto store = new (std::nothrow) KVDBGeneralStore(metaData_);
+    ASSERT_NE(store, nullptr);
+    store->observer_->store_ = nullptr;
+    MockKvStoreChangedData mockData;
+    DistributedDB::Entry entry;
+    entry.key = {1, 2, 3};
+    entry.value = {4, 5, 6};
+    mockData.entriesInserted.push_back(entry);
+    store->observer_->SaveChangeData(mockData);
+    delete store;
+}
+
+/**
+* @tc.name: SaveChangeDataNullDelegateTest
+* @tc.desc: Test SaveChangeData returns early when delegate_ is nullptr
+* @tc.type: FUNC
+* @tc.author: agent
+*/
+HWTEST_F(KVDBGeneralStoreTest, SaveChangeDataNullDelegateTest, TestSize.Level0)
+{
+    auto store = new (std::nothrow) KVDBGeneralStore(metaData_);
+    ASSERT_NE(store, nullptr);
+    EXPECT_EQ(store->delegate_, nullptr);
+    MockKvStoreChangedData mockData;
+    DistributedDB::Entry entry;
+    entry.key = {1, 2, 3};
+    entry.value = {4, 5, 6};
+    mockData.entriesInserted.push_back(entry);
+    store->observer_->SaveChangeData(mockData);
+    delete store;
+}
+
+/**
 * @tc.name: PublishCacheChange001
 * @tc.desc: publish cache change data test
 * @tc.type: FUNC

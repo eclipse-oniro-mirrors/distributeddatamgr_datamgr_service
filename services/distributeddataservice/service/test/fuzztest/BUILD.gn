@@ -51,7 +51,7 @@ group("fuzztest") {
   if (datamgr_service_kvdb) {
     deps += [
       "kvdbservicestub_fuzzer:fuzztest",
-      "kvdbservicestubconcurrent_fuzzer:fuzztest",
+      "queryhelper_fuzzer:fuzztest",
     ]
   }
 
