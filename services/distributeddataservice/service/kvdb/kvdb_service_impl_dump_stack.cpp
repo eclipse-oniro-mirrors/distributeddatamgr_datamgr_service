@@ -33,6 +33,7 @@ namespace DistributedKv {
 using namespace OHOS::DistributedData;
 using namespace OHOS::Security::AccessToken;
 namespace {
+constexpr const char *KV_STORE_DIR = "/kvdb";
 constexpr const char *KV_DB_SUB_DIR = "/single_ver/";
 constexpr const char *KV_MAIN_DB = "main/gen_natural_store.db";
 constexpr const char *KV_META_DB = "meta/meta.db";
@@ -57,8 +58,9 @@ void KVDBServiceImpl::SetDumpStackTags(const StoreMetaData &metaData, const bool
                 customDir = meta.dataDir.substr(pos + 1);
             }
             meta.customDir = AssembleCustomDir(meta, customDir);
+        } else if (meta.customDir.empty() && !meta.dataDir.empty()) {
+            meta.dataDir += KV_STORE_DIR;
         }
-        meta.dataDir = metaData.dataDir;
     } else if (meta.dataDir.empty()) {
         meta.dataDir = DirectoryManager::GetInstance().GetStorePath(meta);
     }
@@ -68,6 +70,9 @@ void KVDBServiceImpl::SetDumpStackTags(const StoreMetaData &metaData, const bool
         return;
     }
     std::string dir = meta.customDir.empty() ? meta.dataDir : meta.customDir;
+    if (dir.empty()) {
+        return;
+    }
     std::string base = dir + "/" + storeDir + KV_DB_SUB_DIR;
     const std::vector<std::string> files = { base + KV_MAIN_DB, base + KV_MAIN_DB + KV_WAL_SUFFIX,
         base + KV_MAIN_DB + KV_SHM_SUFFIX, base + KV_META_DB, base + KV_META_DB + KV_WAL_SUFFIX,

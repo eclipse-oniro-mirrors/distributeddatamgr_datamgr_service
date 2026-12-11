@@ -683,7 +683,7 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_SetFail_001, T
 
 /**
  * @tc.name: DumpStack_SetDumpStackTags_CustomDir_001
- * @tc.desc: AC-1.2 - A native custom dir store uses dataDir when customDir is empty
+ * @tc.desc: AC-1.2 - A native custom dir store appends /kvdb to dataDir when customDir is empty
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -691,10 +691,10 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_CustomDir_001,
 {
     std::string storeIdStr = "dumpStackTagCustom";
     std::string root = std::string(create.baseDir) + "/dump_stack_ut_custom";
-    std::string dataDir = root;
+    std::string clientDbRoot = root + "/kvdb";
     ASSERT_TRUE(MakeDir(root));
-    ASSERT_TRUE(CreateDbLayout(dataDir, storeIdStr));
-    std::string base = GetDbBase(dataDir, storeIdStr);
+    ASSERT_TRUE(CreateDbLayout(clientDbRoot, storeIdStr));
+    std::string base = GetDbBase(clientDbRoot, storeIdStr);
     ASSERT_FALSE(base.empty());
     ASSERT_TRUE(MakeFile(base + "meta/meta.db"));
 
@@ -715,7 +715,7 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_CustomDir_001,
     EXPECT_EQ(plan->setCalls, 1);
 
     BAccessTokenKit::accessTokenkit = accTokenMock;
-    RemoveDbLayout(dataDir, storeIdStr);
+    RemoveDbLayout(clientDbRoot, storeIdStr);
     (void)rmdir(root.c_str());
 }
 
@@ -972,7 +972,7 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_EmptyDataDirRe
 
 /**
  * @tc.name: DumpStack_SetDumpStackTags_CustomDirTokenIdNotHap_001
- * @tc.desc: AC-1.2 - A HAP caller keeps an empty customDir when the store token is not HAP and tags dataDir
+ * @tc.desc: AC-1.2 - A HAP caller keeps an empty customDir when the store token is not HAP and tags dataDir/kvdb
  * @tc.type: FUNC
  * @tc.author: agent
  */
@@ -981,9 +981,10 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_CustomDirToken
     constexpr uint32_t storeTokenId = 0x5A5A;
     std::string storeIdStr = "dumpStackTagCustomTokenId";
     std::string dataDir = std::string(create.baseDir) + "/dump_stack_ut_custom_token_id";
+    std::string clientDbRoot = dataDir + "/kvdb";
     ASSERT_TRUE(MakeDir(dataDir));
-    ASSERT_TRUE(CreateDbLayout(dataDir, storeIdStr));
-    std::string base = GetDbBase(dataDir, storeIdStr);
+    ASSERT_TRUE(CreateDbLayout(clientDbRoot, storeIdStr));
+    std::string base = GetDbBase(clientDbRoot, storeIdStr);
     ASSERT_FALSE(base.empty());
     ASSERT_TRUE(MakeFile(base + "meta/meta.db"));
 
@@ -1008,7 +1009,8 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_CustomDirToken
     EXPECT_EQ(plan->setCalls, 1);
     BAccessTokenKit::accessTokenkit = accTokenMock;
     BTokenIdKit::tokenkIdKit = nullptr;
-    RemoveDbLayout(dataDir, storeIdStr);
+    RemoveDbLayout(clientDbRoot, storeIdStr);
+    (void)rmdir(dataDir.c_str());
 }
 
 /**
@@ -1151,6 +1153,119 @@ HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_SetDumpStackTags_AuxiliaryFiles
         (void)unlink((base + file).c_str());
     }
     RemoveDbLayout(dataDir, storeIdStr);
+}
+
+/**
+ * @tc.name: DumpStack_AfterCreate_NativeCustomDir_TagKvdbSubdir
+ * @tc.desc: AC-1.2 - AfterCreate tags files under baseDir/kvdb for a native custom dir store
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_AfterCreate_NativeCustomDir_TagKvdbSubdir, TestSize.Level0)
+{
+    auto tokenMock = std::make_shared<AccessTokenKitMock>();
+    ON_CALL(*tokenMock, GetTokenTypeFlag(_)).WillByDefault(Return(TOKEN_NATIVE));
+    BAccessTokenKit::accessTokenkit = tokenMock;
+    SyncManager::AutoSyncInfo empty;
+    SyncManager::GetInstance().SetAutoSyncAppInfo(empty);
+
+    StoreId customStoreId = { "dumpStackAfterCreateNativeCustom" };
+    std::string root = std::string(create.baseDir) + "/dump_stack_ut_after_create_native_custom";
+    std::string clientDbRoot = root + "/kvdb";
+    ASSERT_TRUE(MakeDir(root));
+    ASSERT_TRUE(CreateDbLayout(clientDbRoot, customStoreId.storeId));
+    std::string base = GetDbBase(clientDbRoot, customStoreId.storeId);
+    ASSERT_FALSE(base.empty());
+    ASSERT_TRUE(MakeFile(base + "meta/meta.db"));
+
+    Options opts = create;
+    opts.dumpStackOnFileDeletion = true;
+    opts.isCustomDir = true;
+    opts.baseDir = root;
+    auto plan = std::make_shared<IoctlPlan>();
+    IoctlHookGuard guard(MakeIoctlHandler(plan));
+    std::vector<uint8_t> password;
+    auto status = kvdbServiceImpl_->AfterCreate(appId, customStoreId, opts, password);
+
+    EXPECT_EQ(status, Status::SUCCESS);
+    EXPECT_EQ(plan->getCalls, 1);
+    EXPECT_EQ(plan->setCalls, 1);
+    BAccessTokenKit::accessTokenkit = accTokenMock;
+    RemoveDbLayout(clientDbRoot, customStoreId.storeId);
+    (void)rmdir(root.c_str());
+}
+
+/**
+ * @tc.name: DumpStack_AfterCreate_NativeCustomDirTrailingKvdb_AppendKvdb
+ * @tc.desc: AC-1.2 - AfterCreate still appends /kvdb when native custom baseDir ends with /kvdb
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_AfterCreate_NativeCustomDirTrailingKvdb_AppendKvdb, TestSize.Level0)
+{
+    auto tokenMock = std::make_shared<AccessTokenKitMock>();
+    ON_CALL(*tokenMock, GetTokenTypeFlag(_)).WillByDefault(Return(TOKEN_NATIVE));
+    BAccessTokenKit::accessTokenkit = tokenMock;
+    SyncManager::AutoSyncInfo empty;
+    SyncManager::GetInstance().SetAutoSyncAppInfo(empty);
+
+    StoreId customStoreId = { "dumpStackAfterCreateNativeTrailingKvdb" };
+    std::string root = std::string(create.baseDir) + "/dump_stack_ut_after_create_native_trailing";
+    std::string customBaseDir = root + "/kvdb";
+    std::string clientDbRoot = customBaseDir + "/kvdb";
+    ASSERT_TRUE(MakeDir(root));
+    ASSERT_TRUE(MakeDir(customBaseDir));
+    ASSERT_TRUE(CreateDbLayout(clientDbRoot, customStoreId.storeId));
+    std::string base = GetDbBase(clientDbRoot, customStoreId.storeId);
+    ASSERT_FALSE(base.empty());
+    ASSERT_TRUE(MakeFile(base + "meta/meta.db"));
+
+    Options opts = create;
+    opts.dumpStackOnFileDeletion = true;
+    opts.isCustomDir = true;
+    opts.baseDir = customBaseDir;
+    auto plan = std::make_shared<IoctlPlan>();
+    IoctlHookGuard guard(MakeIoctlHandler(plan));
+    std::vector<uint8_t> password;
+    auto status = kvdbServiceImpl_->AfterCreate(appId, customStoreId, opts, password);
+
+    EXPECT_EQ(status, Status::SUCCESS);
+    EXPECT_EQ(plan->getCalls, 1);
+    EXPECT_EQ(plan->setCalls, 1);
+    BAccessTokenKit::accessTokenkit = accTokenMock;
+    RemoveDbLayout(clientDbRoot, customStoreId.storeId);
+    (void)rmdir(customBaseDir.c_str());
+    (void)rmdir(root.c_str());
+}
+
+/**
+ * @tc.name: DumpStack_AfterCreate_NativeCustomDirEmptyBaseDir_SkipTag
+ * @tc.desc: AC-1.2 - AfterCreate skips tagging when native custom baseDir is empty
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(KvdbServiceImplDumpStackTest, DumpStack_AfterCreate_NativeCustomDirEmptyBaseDir_SkipTag, TestSize.Level0)
+{
+    auto tokenMock = std::make_shared<AccessTokenKitMock>();
+    ON_CALL(*tokenMock, GetTokenTypeFlag(_)).WillByDefault(Return(TOKEN_NATIVE));
+    BAccessTokenKit::accessTokenkit = tokenMock;
+    SyncManager::AutoSyncInfo empty;
+    SyncManager::GetInstance().SetAutoSyncAppInfo(empty);
+
+    StoreId customStoreId = { "dumpStackAfterCreateNativeEmptyDir" };
+    Options opts = create;
+    opts.dumpStackOnFileDeletion = true;
+    opts.isCustomDir = true;
+    opts.baseDir = "";
+    auto plan = std::make_shared<IoctlPlan>();
+    IoctlHookGuard guard(MakeIoctlHandler(plan));
+    std::vector<uint8_t> password;
+    auto status = kvdbServiceImpl_->AfterCreate(appId, customStoreId, opts, password);
+
+    EXPECT_EQ(status, Status::SUCCESS);
+    EXPECT_EQ(plan->getCalls, 0);
+    EXPECT_EQ(plan->setCalls, 0);
+    BAccessTokenKit::accessTokenkit = accTokenMock;
 }
 
 } // namespace DistributedDataTest
