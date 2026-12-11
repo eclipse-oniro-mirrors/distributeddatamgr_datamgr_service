@@ -27,6 +27,12 @@ namespace {
     constexpr const char *ABILITY_NAME = "ServiceExtAbility";
     static OHOS::sptr<Connect> g_connect = nullptr;
     static std::mutex mutex_;
+
+    static OHOS::sptr<OHOS::IRemoteObject> GetRemoteObject()
+    {
+        std::lock_guard<std::mutex> lock(g_connect->mtx_);
+        return g_connect->remoteObject_;
+    }
 }
 
 void Connect::OnAbilityConnectDone(const OHOS::AppExecFwk::ElementName &element,
@@ -38,11 +44,12 @@ void Connect::OnAbilityConnectDone(const OHOS::AppExecFwk::ElementName &element,
     }
 
     ZLOGD("ability connect success, ability name:%{public}s", element.GetAbilityName().c_str());
-    remoteObject_ = remoteObject;
-    std::unique_lock<std::mutex> lock(mtx_);
-    flag_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        remoteObject_ = remoteObject;
+        flag_ = true;
+    }
     cv_.notify_one();
-    lock.unlock();
 }
 
 void Connect::OnAbilityDisconnectDone(const OHOS::AppExecFwk::ElementName &element, int resultCode)
@@ -50,15 +57,17 @@ void Connect::OnAbilityDisconnectDone(const OHOS::AppExecFwk::ElementName &eleme
     if (resultCode != RESULT_OK) {
         ZLOGE("ability disconnect failed, error code:%{public}d", resultCode);
     }
-    remoteObject_ = nullptr;
-    std::unique_lock<std::mutex> lock(mtx_);
-    flag_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        remoteObject_ = nullptr;
+        flag_ = true;
+    }
     cv_.notify_one();
-    lock.unlock();
 }
 
 bool Connect::IsConnect()
 {
+    std::lock_guard<std::mutex> lock(mtx_);
     return remoteObject_ != nullptr;
 }
 
@@ -74,6 +83,10 @@ namespace ConnectInner {
 void DoConnect(int userId)
 {
     ZLOGI("do connect");
+    {
+        std::lock_guard<std::mutex> lock(g_connect->mtx_);
+        g_connect->flag_ = false;
+    }
     AAFwk::Want want;
     want.SetAction("");
     want.SetElementName(BUNDLE_NAME, ABILITY_NAME);
@@ -101,6 +114,6 @@ OHOS::sptr<OHOS::IRemoteObject> ConnectServiceInner(int userId)
     if (!g_connect->IsConnect()) {
         DoConnect(userId);
     }
-    return g_connect->remoteObject_;
+    return GetRemoteObject();
 }
 }
