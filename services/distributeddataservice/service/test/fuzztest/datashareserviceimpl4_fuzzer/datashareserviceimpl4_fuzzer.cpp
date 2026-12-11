@@ -13,9 +13,9 @@
  * limitations under the License.
  */
 
-#include <fuzzer/FuzzedDataProvider.h>
-
 #include "datashareserviceimpl4_fuzzer.h"
+
+#include <fuzzer/FuzzedDataProvider.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -29,10 +29,14 @@ using namespace OHOS::DataShare;
 namespace OHOS {
 // Semantic URI pool of RDB/published subscription. The same pool is used to
 // build the SubscribeOption.subscribeStatus map, so both the find-hit branch
-// and the missed-status branch of SubscribeRdbData are covered.
+// and the missed-status branch of SubscribeRdbData are covered. The settings
+// entry with four path segments and a user parameter drives the provider
+// resolution chain of the subscribe strategies on a live system.
 constexpr const char *SUB_URI_POOL[] = {
     "datashare://com.example.provider/module/store/table",
     "datashareproxy://com.example.provider/dataKey",
+    "datashare://com.ohos.settingsdata/com.ohos.settingsdata/Settings/SettingsData/settings?user=100",
+    "datashareproxy://com.ohos.settingsdata/setting?user=100",
 };
 constexpr size_t SUB_URI_POOL_SIZE = sizeof(SUB_URI_POOL) / sizeof(SUB_URI_POOL[0]);
 

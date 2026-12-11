@@ -13,9 +13,9 @@
  * limitations under the License.
  */
 
-#include <fuzzer/FuzzedDataProvider.h>
-
 #include "datashareserviceimpl2_fuzzer.h"
+
+#include <fuzzer/FuzzedDataProvider.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -32,9 +32,14 @@ namespace OHOS {
 // including the four-segment path check in URIUtils::GetInfoFromURI, the
 // settings bundle token-id cache in GetCalledTokenId, the proxy schema check
 // and the appIndex/accountId query-parameter parsing paths.
+// The first entry carries the full provider resolution chain: the proxy step
+// resolves the authority bundle through BMS and falls through to the extension
+// step whose four path segments name bundle/module/store/table, and the user
+// query parameter keeps visitedUserId valid for a non-application caller.
 constexpr const char *URI_POOL[] = {
-    "datashare://com.ohos.settingsdata/settings/settings/settings",
+    "datashare://com.ohos.settingsdata/com.ohos.settingsdata/Settings/SettingsData/settings?user=100",
     "datashare://com.example.provider/module/store/table",
+    "datashare://com.ohos.settingsdata/settings/settings/settings",
     "datashareproxy://com.example.provider/dataKey",
     "datashareproxy://com.example.provider/store/table?appIndex=2&accountId=100",
     "datashareproxy://com.example.provider/store/table?appIndex=abc",

@@ -142,6 +142,10 @@ group("fuzztest") {
 
   deps = [
     "../communicator/test/fuzztest:fuzztest",
+    "../battery_state/test/fuzztest/batterystatemonitor_fuzzer:fuzztest",
+    "../bms/test/fuzztest/bmsdelegate_fuzzer:fuzztest",
+    "../memory_pressure/test/fuzztest/memorypressuremonitor_fuzzer:fuzztest",
+    "../thermal_state/test/fuzztest/thermalstatemonitor_fuzzer:fuzztest",
     "../network/test/fuzztest/networkdelegatenormalimpl_fuzzer:fuzztest",
   ]
 

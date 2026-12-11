@@ -113,7 +113,6 @@ ohos_fuzztest("DataShareServiceImpl2FuzzTest") {
     "${data_service_path}/adapter/communicator:distributeddata_communicator",
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/framework:distributeddatasvcfwk",
-    "${data_service_path}/service:distributeddatasvc",
     "${data_service_path}/service/config:distributeddata_config",
   ]
 
