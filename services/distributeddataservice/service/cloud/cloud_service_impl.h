@@ -162,6 +162,7 @@ private:
     static int32_t ConvertActionType(int32_t cloudAction);
     static HapInfo GetHapInfo(uint32_t tokenId);
     static std::string GetDfxFaultType(CloudSyncScene scene);
+    static int32_t ConvertSceneToTriggerMode(CloudSyncScene scene);
 
     static constexpr uint64_t INVALID_SUB_TIME = 0;
     static constexpr int32_t RETRY_TIMES = 3;

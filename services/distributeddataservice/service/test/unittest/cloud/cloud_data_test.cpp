@@ -13,6 +13,7 @@
 * limitations under the License.
 */
 #define LOG_TAG "CloudDataTest"
+#include <chrono>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -56,6 +57,7 @@
 
 using namespace testing::ext;
 using namespace OHOS::DistributedData;
+using namespace OHOS::DistributedDataDfx;
 using namespace OHOS::Security::AccessToken;
 using DmAdapter = OHOS::DistributedData::DeviceManagerAdapter;
 using Querykey = OHOS::CloudData::QueryKey;
@@ -2700,7 +2702,13 @@ HWTEST_F(CloudDataTest, GetCallback, TestSize.Level0)
     int32_t triggerMode = MODE_DEFAULT;
     std::string prepareTraceId;
     GenAsync async = nullptr;
-    sync.GetCallback(async, storeInfo, triggerMode, prepareTraceId, user)(result);
+    CloudData::SyncManager::SyncCallbackContext ctx;
+    ctx.storeInfo = storeInfo;
+    ctx.triggerMode = triggerMode;
+    ctx.prepareTraceId = prepareTraceId;
+    ctx.user = user;
+    ctx.startTime = std::chrono::steady_clock::now();
+    sync.GetCallback(async, ctx)(result);
     int32_t process = 0;
     async = [&process](const GenDetails &details) {
         process = details.begin()->second.progress;
@@ -2708,14 +2716,16 @@ HWTEST_F(CloudDataTest, GetCallback, TestSize.Level0)
     GenProgressDetail detail;
     detail.progress = GenProgress::SYNC_IN_PROGRESS;
     result.insert_or_assign("test", detail);
-    sync.GetCallback(async, storeInfo, triggerMode, prepareTraceId, user)(result);
+    sync.GetCallback(async, ctx)(result);
     EXPECT_EQ(process, GenProgress::SYNC_IN_PROGRESS);
     detail.progress = GenProgress::SYNC_FINISH;
     result.insert_or_assign("test", detail);
     storeInfo.user = -1;
-    sync.GetCallback(async, storeInfo, triggerMode, prepareTraceId, user)(result);
+    ctx.storeInfo = storeInfo;
+    sync.GetCallback(async, ctx)(result);
     storeInfo.user = user;
-    sync.GetCallback(async, storeInfo, triggerMode, prepareTraceId, user)(result);
+    ctx.storeInfo = storeInfo;
+    sync.GetCallback(async, ctx)(result);
     EXPECT_EQ(process, GenProgress::SYNC_FINISH);
 }
 
@@ -2775,13 +2785,18 @@ HWTEST_F(CloudDataTest, RetryCallback, TestSize.Level0)
         return true;
     };
     DistributedData::GenDetails result;
-    auto task = sync.RetryCallback(storeInfo, retry, MODE_DEFAULT, prepareTraceId, user);
+    CloudData::SyncManager::SyncCallbackContext ctx;
+    ctx.storeInfo = storeInfo;
+    ctx.triggerMode = MODE_DEFAULT;
+    ctx.user = user;
+    ctx.startTime = std::chrono::steady_clock::now();
+    auto task = sync.RetryCallback(retry, ctx);
     task(result);
     GenProgressDetail detail;
     detail.progress = GenProgress::SYNC_IN_PROGRESS;
     detail.code = 100;
     result.insert_or_assign("test", detail);
-    task = sync.RetryCallback(storeInfo, retry, MODE_DEFAULT, prepareTraceId, user);
+    task = sync.RetryCallback(retry, ctx);
     task(result);
     EXPECT_EQ(retCode, detail.code);
 }
@@ -3520,7 +3535,7 @@ HWTEST_F(CloudDataTest, InitSubTask, TestSize.Level0)
 {
     uint64_t minInterval = 0;
     uint64_t expire = 24 * 60 * 60 * 1000; // 24hours, ms
-    ExecutorPool::TaskId taskId = 100;
+    ExecutorPool::TaskId taskId = 999999;
     Subscription sub;
     sub.expiresTime.insert_or_assign(TEST_CLOUD_BUNDLE, expire);
     std::shared_ptr<ExecutorPool> executor = std::move(cloudServiceImpl_->executor_);
@@ -3703,7 +3718,8 @@ HWTEST_F(CloudDataTest, GetPriorityLevel001, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { TEST_CLOUD_TABLE };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
 }
 
 /**
@@ -3726,7 +3742,8 @@ HWTEST_F(CloudDataTest, GetPriorityLevel002, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { TEST_CLOUD_TABLE };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
 }
 
 /**
@@ -3748,7 +3765,8 @@ HWTEST_F(CloudDataTest, GetPriorityLevel003, TestSize.Level1)
     DistributedRdb::RdbService::Option option{ .mode = GeneralStore::SyncMode::CLOUD_CLOUD_FIRST, .isAsync = true };
     DistributedRdb::PredicatesMemo memo;
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
 }
 
 /**
@@ -3773,7 +3791,8 @@ HWTEST_F(CloudDataTest, GetPriorityLevel004, TestSize.Level1)
         .isAutoSync = true };
     DistributedRdb::PredicatesMemo memo;
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
 }
 
 /**
@@ -4159,7 +4178,8 @@ HWTEST_F(CloudDataTest, IsPriority001, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { "teat_cloud_table", "teat_cloud_table1" };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
     EXPECT_FALSE(priority_);
 }
 
@@ -4187,7 +4207,8 @@ HWTEST_F(CloudDataTest, IsPriority002, TestSize.Level1)
     }
     memo.AddOperation(DistributedRdb::RdbPredicateOperator::IN, "test", names);
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo,
+            static_cast<int32_t>(DistributedData::MODE_DEFAULT));
     EXPECT_TRUE(priority_);
 }
 
@@ -5826,6 +5847,137 @@ HWTEST_F(CloudDataTest, OnSyncInfoChanged_BundleNameEmpty, TestSize.Level1)
     EXPECT_TRUE(cloudServiceImpl_->pendingNotifies_.empty());
 
     cloudServiceImpl_->subscribes_.clear();
+}
+
+/**
+ * @tc.name: ConvertSceneToTriggerMode001
+ * @tc.desc: Test CloudSyncScene to SyncTriggerMode conversions for the business scenes
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(CloudDataTest, ConvertSceneToTriggerMode001, TestSize.Level0)
+{
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::PUSH),
+        static_cast<int32_t>(DistributedData::MODE_PUSH));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::NETWORK_RECOVERY),
+        static_cast<int32_t>(DistributedData::MODE_ONLINE));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::SWITCH_ON),
+        static_cast<int32_t>(DistributedData::MODE_SYNC_SWITCH));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::USER_CHANGE),
+        static_cast<int32_t>(DistributedData::MODE_USER_SWITCH));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::USER_UNLOCK),
+        static_cast<int32_t>(DistributedData::MODE_UNLOCK));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::SERVICE_INIT),
+        static_cast<int32_t>(DistributedData::MODE_SERVICE_INIT));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::ENABLE_CLOUD),
+        static_cast<int32_t>(DistributedData::MODE_LOGIN));
+}
+
+/**
+ * @tc.name: ConvertSceneToTriggerMode002
+ * @tc.desc: Test CloudSyncScene to SyncTriggerMode conversions fall back to the default mode
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(CloudDataTest, ConvertSceneToTriggerMode002, TestSize.Level0)
+{
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::DISABLE_CLOUD),
+        static_cast<int32_t>(DistributedData::MODE_DEFAULT));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::SWITCH_OFF),
+        static_cast<int32_t>(DistributedData::MODE_DEFAULT));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::QUERY_SYNC_INFO),
+        static_cast<int32_t>(DistributedData::MODE_DEFAULT));
+    EXPECT_EQ(CloudData::CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene::ACCOUNT_STOP),
+        static_cast<int32_t>(DistributedData::MODE_DEFAULT));
+}
+
+/**
+ * @tc.name: SyncValidationFailedStatistic001
+ * @tc.desc: Test HandleSyncValidationFailed reports failure statistic per store on pre validation failure
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(CloudDataTest, SyncValidationFailedStatistic001, TestSize.Level0)
+{
+    auto &adapter = CloudSyncStatAdapter::GetInstance();
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    auto executor = std::shared_ptr<ExecutorPool>(executor_.get(), [](ExecutorPool *) {});
+    adapter.executors_ = executor;
+    CloudData::SyncManager::SyncInfo info(100, "bundle_stat_ut", "store_stat_ut");
+    info.SetTriggerMode(static_cast<int32_t>(DistributedData::MODE_ONLINE));
+    CloudInfo cloud;
+    cloud.user = 100;
+    CloudData::SyncManager::CloudSyncInfos cloudSyncInfos = { std::make_tuple(
+        Querykey{ 100, "account_ut", "bundle_stat_ut", "store_stat_ut" }, 1u) };
+    CloudData::SyncManager::TraceIds traceIds;
+    cloudServiceImpl_->syncManager_->HandleSyncValidationFailed(info, cloudSyncInfos, traceIds, E_NETWORK_ERROR);
+    uint32_t entryCount = 0;
+    adapter.statEvents_.ForEach([&entryCount](const CloudSyncStatKey &key, CloudSyncStatValue &value) {
+        if (key.bundleName == "bundle_stat_ut" && key.storeName == "store_stat_ut") {
+            entryCount++;
+            EXPECT_EQ(value.buckets[TRIGGER_NETWORK_RECOVERY].failureCount, 1u);
+            EXPECT_EQ(value.buckets[TRIGGER_NETWORK_RECOVERY].successCount, 0u);
+        }
+        return false;
+    });
+    EXPECT_EQ(entryCount, 1u);
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    adapter.executors_ = nullptr;
+}
+
+/**
+ * @tc.name: SyncErrorStatistic001
+ * @tc.desc: Test HandleSyncError reports failure statistic with the context trigger mode
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(CloudDataTest, SyncErrorStatistic001, TestSize.Level0)
+{
+    auto &adapter = CloudSyncStatAdapter::GetInstance();
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    auto executor = std::shared_ptr<ExecutorPool>(executor_.get(), [](ExecutorPool *) {});
+    adapter.executors_ = executor;
+    CloudInfo cloud;
+    cloud.user = 100;
+    CloudData::SyncManager::ErrorContext context = { cloud, "bundle_stat_ut", "db_stat_ut", 1,
+        E_CLOUD_DISABLED, "reason", "", static_cast<int32_t>(DistributedData::MODE_LOGIN) };
+    cloudServiceImpl_->syncManager_->HandleSyncError(context);
+    uint32_t entryCount = 0;
+    adapter.statEvents_.ForEach([&entryCount](const CloudSyncStatKey &key, CloudSyncStatValue &value) {
+        if (key.bundleName == "bundle_stat_ut" && key.storeName == "db_stat_ut") {
+            entryCount++;
+            EXPECT_EQ(value.buckets[TRIGGER_LOGIN].failureCount, 1u);
+            EXPECT_EQ(value.buckets[TRIGGER_LOGIN].successCount, 0u);
+        }
+        return false;
+    });
+    EXPECT_EQ(entryCount, 1u);
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    adapter.executors_ = nullptr;
+}
+
+/**
+ * @tc.name: SyncValidationFailedEmptyList001
+ * @tc.desc: Test HandleSyncValidationFailed with empty cloud sync infos produces no statistic entry
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(CloudDataTest, SyncValidationFailedEmptyList001, TestSize.Level0)
+{
+    auto &adapter = CloudSyncStatAdapter::GetInstance();
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    auto executor = std::shared_ptr<ExecutorPool>(executor_.get(), [](ExecutorPool *) {});
+    adapter.executors_ = executor;
+    CloudData::SyncManager::SyncInfo info(100, "bundle_empty_ut", "store_empty_ut");
+    info.SetTriggerMode(static_cast<int32_t>(DistributedData::MODE_ONLINE));
+    CloudInfo cloud;
+    cloud.user = 100;
+    CloudData::SyncManager::CloudSyncInfos cloudSyncInfos = {};
+    CloudData::SyncManager::TraceIds traceIds;
+    cloudServiceImpl_->syncManager_->HandleSyncValidationFailed(info, cloudSyncInfos, traceIds, E_NETWORK_ERROR);
+    EXPECT_EQ(adapter.statEvents_.Size(), 0u);
+    adapter.statEvents_.EraseIf([](const CloudSyncStatKey &, CloudSyncStatValue &) { return true; });
+    adapter.executors_ = nullptr;
 }
 } // namespace DistributedDataTest
 } // namespace OHOS::Test

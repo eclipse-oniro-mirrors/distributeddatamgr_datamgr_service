@@ -39,6 +39,12 @@ enum SyncTriggerMode {
     MODE_UNLOCK,
     MODE_BROADCASTER,
     MODE_CONSISTENCY,
+    MODE_THERMAL,
+    MODE_DATA_CHANGE,
+    MODE_LOGIN,
+    MODE_SYNC_SWITCH,
+    MODE_SERVICE_INIT,
+    MODE_USER_SWITCH,
 };
 
 struct GenStatistic {

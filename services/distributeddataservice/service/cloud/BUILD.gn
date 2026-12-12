@@ -33,6 +33,7 @@ ohos_source_set("distributeddata_cloud") {
     "cloud_service_stub.cpp",
     "cloud_types_util.cpp",
     "cloud_value_util.cpp",
+    "dfx/cloud_sync_stat_adapter.cpp",
     "sync_config.cpp",
     "sync_manager.cpp",
     "sync_strategies/network_sync_strategy.cpp",
@@ -53,6 +54,7 @@ ohos_source_set("distributeddata_cloud") {
     "${data_service_path}/framework/include",
     "${data_service_path}/adapter/include/communicator",
     "${data_service_path}/adapter/include/utils",
+    "dfx",
     "sync_strategies",
     "${data_service_path}/framework/include/dfx",
   ]
@@ -75,6 +77,7 @@ ohos_source_set("distributeddata_cloud") {
     "access_token:libtokenid_sdk",
     "c_utils:utils",
     "hilog:libhilog",
+    "hisysevent:libhisysevent",
     "ipc:ipc_single",
     "json:nlohmann_json_static",
     "kv_store:datamgr_common",

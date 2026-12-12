@@ -85,3 +85,12 @@ DATA_SHARE_ACCESS_STATISTIC:
   PROVIDER_BUNDLE_NAME: {type: STRING, desc: provider bundle name }
   CALLER_BUNDLE_NAME: {type: STRING, arrsize: 100, desc: caller bundle name array }
   API_CALL_COUNT: {type: STRING, arrsize: 100, desc: api call count per caller }
+
+CLOUD_SYNC_STATISTIC:
+  __BASE: {type: STATISTIC, level: CRITICAL, desc: The event is cloud sync statistic }
+  BUNDLE_NAME: {type: STRING, desc: bundle name }
+  STORE_NAME: {type: STRING, desc: store name with anonymous }
+  TRIGGER_MODE: {type: UINT8, arrsize: 16, desc: cloud sync trigger mode array }
+  SUCCESS_COUNT: {type: UINT32, arrsize: 16, desc: success count of cloud sync per trigger mode in one statistic period }
+  FAILURE_COUNT: {type: UINT32, arrsize: 16, desc: failure count of cloud sync per trigger mode in one statistic period }
+  SYNC_LATENCY: {type: UINT64, arrsize: 16, desc: accumulated cloud sync latency in ms per trigger mode in one statistic period }

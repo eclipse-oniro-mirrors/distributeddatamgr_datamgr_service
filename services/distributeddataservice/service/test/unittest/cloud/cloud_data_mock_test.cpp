@@ -30,11 +30,13 @@
 #include "mock/db_store_mock.h"
 #include "mock/device_manager_adapter_mock.h"
 #include "network_delegate_mock.h"
+#include "sync_manager.h"
 
 using namespace testing::ext;
 using namespace testing;
 using namespace DistributedDB;
 using namespace OHOS::DistributedData;
+using namespace OHOS::DistributedDataDfx;
 using namespace OHOS::Security::AccessToken;
 using DmAdapter = OHOS::DistributedData::DeviceManagerAdapter;
 using Querykey = OHOS::CloudData::QueryKey;
@@ -235,8 +237,6 @@ void CloudDataMockTest::SetUpTestCase(void)
     auto executor = std::make_shared<ExecutorPool>(max, min);
     cloudServiceImpl_->OnBind(
         { "CloudDataMockTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-    auto dmExecutor = std::make_shared<ExecutorPool>(max, min);
-    DeviceManagerAdapter::GetInstance().Init(dmExecutor);
     NetworkDelegate::RegisterNetworkInstance(&delegate_);
     delegate_.isNetworkAvailable_ = true;
     InitCloudInfo();
@@ -246,14 +246,15 @@ void CloudDataMockTest::SetUpTestCase(void)
 
 void CloudDataMockTest::TearDownTestCase()
 {
+    CloudSyncStatAdapter::GetInstance().SetThreadPool(nullptr);
+    deviceManagerAdapterMock = nullptr;
+    BDeviceManagerAdapter::deviceManagerAdapter = nullptr;
     if (accountDelegateMock != nullptr) {
         delete accountDelegateMock;
         accountDelegateMock = nullptr;
     }
     accTokenMock = nullptr;
     BAccessTokenKit::accessTokenkit = nullptr;
-    deviceManagerAdapterMock = nullptr;
-    BDeviceManagerAdapter::deviceManagerAdapter = nullptr;
 }
 
 void CloudDataMockTest::SetUp()

@@ -627,6 +627,28 @@ void CloudServiceImpl::NotifySyncAgentsByTokenId(uint32_t tokenId, int32_t inner
     }
 }
 
+int32_t CloudServiceImpl::ConvertSceneToTriggerMode(CloudSyncScene scene)
+{
+    switch (scene) {
+        case CloudSyncScene::PUSH:
+            return static_cast<int32_t>(DistributedData::MODE_PUSH);
+        case CloudSyncScene::NETWORK_RECOVERY:
+            return static_cast<int32_t>(DistributedData::MODE_ONLINE);
+        case CloudSyncScene::SWITCH_ON:
+            return static_cast<int32_t>(DistributedData::MODE_SYNC_SWITCH);
+        case CloudSyncScene::USER_CHANGE:
+            return static_cast<int32_t>(DistributedData::MODE_USER_SWITCH);
+        case CloudSyncScene::USER_UNLOCK:
+            return static_cast<int32_t>(DistributedData::MODE_UNLOCK);
+        case CloudSyncScene::SERVICE_INIT:
+            return static_cast<int32_t>(DistributedData::MODE_SERVICE_INIT);
+        case CloudSyncScene::ENABLE_CLOUD:
+            return static_cast<int32_t>(DistributedData::MODE_LOGIN);
+        default:
+            return static_cast<int32_t>(DistributedData::MODE_DEFAULT);
+    }
+}
+
 void CloudServiceImpl::ProcessDatabaseSync(DatabaseSyncContext &context)
 {
     StoreMetaMapping meta;
@@ -643,9 +665,8 @@ void CloudServiceImpl::ProcessDatabaseSync(DatabaseSyncContext &context)
     if (!meta.autoSyncSwitch) {
         NotifyCloudSyncTriggerObservers(context.bundleName, context.user, context.triggerMode);
     } else {
-        if (context.triggerMode == CloudSyncScene::PUSH) {
-            context.triggerMode = static_cast<int32_t>(DistributedData::MODE_PUSH);
-        }
+        context.triggerMode = ConvertSceneToTriggerMode(
+            static_cast<CloudSyncScene>(context.triggerMode));
         if (context.prepareTraceId.empty()) {
             SyncManager::SyncInfo info(context.user, context.bundleName, context.dbName,
                 context.tables, context.triggerMode);

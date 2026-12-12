@@ -239,7 +239,8 @@ private:
 
     void DumpRdbServiceInfo(int fd, std::map<std::string, std::vector<std::string>> &params);
 
-    void DoCloudSync(const StoreMetaData &metaData, const Option &option, const PredicatesMemo &predicates);
+    void DoCloudSync(const StoreMetaData &metaData, const Option &option, const PredicatesMemo &predicates,
+        int32_t triggerMode);
 
     void DoCompensateSync(const DistributedData::BindEvent& event);
     std::function<int()> GetSyncTask(const StoreMetaData &metaData, const RdbService::Option &option,
