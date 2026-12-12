@@ -303,6 +303,116 @@ HWTEST_F(KvStoreDataServiceTest, OnInstall001, TestSize.Level1)
     EXPECT_EQ(status, SUCCESS);
 }
 
+class BundleEventRecorderFeature final : public FeatureSystem::Feature {
+public:
+    int OnRemoteRequest(uint32_t code, OHOS::MessageParcel &data, OHOS::MessageParcel &reply) override
+    {
+        return E_OK;
+    }
+    int32_t OnAppUninstall(const std::string &bundleName, int32_t user, int32_t index) override
+    {
+        ++uninstallCount_;
+        bundleName_ = bundleName;
+        user_ = user;
+        index_ = index;
+        return E_OK;
+    }
+    int32_t OnAppUpdate(const std::string &bundleName, int32_t user, int32_t index) override
+    {
+        ++updateCount_;
+        bundleName_ = bundleName;
+        user_ = user;
+        index_ = index;
+        return E_OK;
+    }
+    int32_t OnAppInstall(const std::string &bundleName, int32_t user, int32_t index) override
+    {
+        ++installCount_;
+        bundleName_ = bundleName;
+        user_ = user;
+        index_ = index;
+        return E_OK;
+    }
+    int32_t uninstallCount_ = 0;
+    int32_t updateCount_ = 0;
+    int32_t installCount_ = 0;
+    std::string bundleName_;
+    int32_t user_ = -1;
+    int32_t index_ = -1;
+};
+
+/**
+* @tc.name: OnUninstall002
+* @tc.desc: verify the bundle uninstall event is forwarded to instantiated features
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: htt1997
+*/
+HWTEST_F(KvStoreDataServiceTest, OnUninstall002, TestSize.Level1)
+{
+    KvStoreDataService kvStoreDataServiceTest;
+    auto recorder = std::make_shared<BundleEventRecorderFeature>();
+    FeatureSystem::GetInstance().RegisterCreator(
+        "bundle_event_recorder_uninstall", [recorder]() { return recorder; });
+    auto remote = kvStoreDataServiceTest.GetFeatureInterface("bundle_event_recorder_uninstall");
+    ASSERT_NE(remote, nullptr);
+
+    AppDistributedKv::BundleEventInfo bundleEventInfo{"ohos.kvstoredatatest.demo", TEST_USERID, TEST_APP_INDEX};
+    EXPECT_EQ(kvStoreDataServiceTest.OnUninstall(bundleEventInfo), SUCCESS);
+    EXPECT_EQ(recorder->uninstallCount_, 1);
+    EXPECT_EQ(recorder->bundleName_, bundleEventInfo.bundleName);
+    EXPECT_EQ(recorder->user_, TEST_USERID);
+    EXPECT_EQ(recorder->index_, TEST_APP_INDEX);
+}
+
+/**
+* @tc.name: OnUpdate002
+* @tc.desc: verify the bundle update event is forwarded to instantiated features
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: htt1997
+*/
+HWTEST_F(KvStoreDataServiceTest, OnUpdate002, TestSize.Level1)
+{
+    KvStoreDataService kvStoreDataServiceTest;
+    auto recorder = std::make_shared<BundleEventRecorderFeature>();
+    FeatureSystem::GetInstance().RegisterCreator(
+        "bundle_event_recorder_update", [recorder]() { return recorder; });
+    auto remote = kvStoreDataServiceTest.GetFeatureInterface("bundle_event_recorder_update");
+    ASSERT_NE(remote, nullptr);
+
+    AppDistributedKv::BundleEventInfo bundleEventInfo{"ohos.kvstoredatatest.demo", TEST_USERID, TEST_APP_INDEX};
+    EXPECT_EQ(kvStoreDataServiceTest.OnUpdate(bundleEventInfo), SUCCESS);
+    EXPECT_EQ(recorder->updateCount_, 1);
+    EXPECT_EQ(recorder->bundleName_, bundleEventInfo.bundleName);
+    EXPECT_EQ(recorder->user_, TEST_USERID);
+    EXPECT_EQ(recorder->index_, TEST_APP_INDEX);
+}
+
+/**
+* @tc.name: OnInstall002
+* @tc.desc: verify the bundle install event is forwarded to instantiated features
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: htt1997
+*/
+HWTEST_F(KvStoreDataServiceTest, OnInstall002, TestSize.Level1)
+{
+    KvStoreDataService kvStoreDataServiceTest;
+    auto recorder = std::make_shared<BundleEventRecorderFeature>();
+    FeatureSystem::GetInstance().RegisterCreator(
+        "bundle_event_recorder_install", [recorder]() { return recorder; });
+    auto remote = kvStoreDataServiceTest.GetFeatureInterface("bundle_event_recorder_install");
+    ASSERT_NE(remote, nullptr);
+
+    AppDistributedKv::BundleEventInfo bundleEventInfo{"ohos.kvstoredatatest.demo", TEST_USERID, TEST_APP_INDEX};
+    EXPECT_EQ(kvStoreDataServiceTest.OnInstall(bundleEventInfo), SUCCESS);
+    EXPECT_EQ(recorder->installCount_, 1);
+    EXPECT_EQ(recorder->bundleName_, bundleEventInfo.bundleName);
+    EXPECT_EQ(recorder->user_, TEST_USERID);
+    EXPECT_EQ(recorder->index_, TEST_APP_INDEX);
+}
+
 /**
 * @tc.name: AppExit001
 * @tc.desc:

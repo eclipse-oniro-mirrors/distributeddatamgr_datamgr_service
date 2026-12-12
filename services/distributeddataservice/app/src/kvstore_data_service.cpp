@@ -870,6 +870,10 @@ int32_t KvStoreDataService::OnUninstall(const AppDistributedKv::BundleEventInfo 
 {
     CheckerManager::GetInstance().DeleteCache(
         bundleEventInfo.bundleName, bundleEventInfo.userId, bundleEventInfo.appIndex);
+    features_.ForEachCopies([bundleEventInfo](const auto &key, sptr<DistributedData::FeatureStubImpl> &value) {
+        value->OnAppUninstall(bundleEventInfo.bundleName, bundleEventInfo.userId, bundleEventInfo.appIndex);
+        return false;
+    });
     auto staticActs = FeatureSystem::GetInstance().GetStaticActs();
     staticActs.ForEachCopies([bundleEventInfo](const auto &, const std::shared_ptr<StaticActs> &acts) {
         acts->OnAppUninstall(bundleEventInfo.bundleName, bundleEventInfo.userId,
@@ -885,6 +889,11 @@ int32_t KvStoreDataService::OnUpdate(const AppDistributedKv::BundleEventInfo &bu
     auto user = bundleEventInfo.userId;
     auto index = bundleEventInfo.appIndex;
     CheckerManager::GetInstance().DeleteCache(bundleName, user, index);
+    features_.ForEachCopies([bundleName, user, index](const auto &key,
+        sptr<DistributedData::FeatureStubImpl> &value) {
+        value->OnAppUpdate(bundleName, user, index);
+        return false;
+    });
     auto staticActs = FeatureSystem::GetInstance().GetStaticActs();
     staticActs.ForEachCopies([bundleName, user, index](const auto &, const std::shared_ptr<StaticActs> &acts) {
         acts->OnAppUpdate(bundleName, user, index);
@@ -899,6 +908,11 @@ int32_t KvStoreDataService::OnInstall(const AppDistributedKv::BundleEventInfo &b
     auto user = bundleEventInfo.userId;
     auto index = bundleEventInfo.appIndex;
     CheckerManager::GetInstance().DeleteCache(bundleName, user, index);
+    features_.ForEachCopies([bundleName, user, index](const auto &key,
+        sptr<DistributedData::FeatureStubImpl> &value) {
+        value->OnAppInstall(bundleName, user, index);
+        return false;
+    });
     auto staticActs = FeatureSystem::GetInstance().GetStaticActs();
     staticActs.ForEachCopies([bundleName, user, index](const auto &, const std::shared_ptr<StaticActs> &acts) {
         acts->OnAppInstall(bundleName, user, index);
