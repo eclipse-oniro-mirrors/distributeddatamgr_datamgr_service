@@ -27,6 +27,10 @@
 using namespace OHOS::DistributedKv;
 
 namespace {
+constexpr size_t MAX_FIELD_LENGTH = 16;
+constexpr size_t MAX_SHORT_TEXT_LENGTH = 8;
+constexpr size_t MAX_QUERY_SEGMENT_COUNT = 8;
+constexpr size_t QUERY_BRANCH_COUNT = 3;
 const std::vector<std::string> TYPED_KEYWORDS = {
     "^EQUAL", "^NOT_EQUAL", "^GREATER", "^LESS", "^GREATER_EQUAL", "^LESS_EQUAL", "^IN", "^NOT_IN",
 };
@@ -52,8 +56,8 @@ std::string BuildTypedKeyword(FuzzedDataProvider &provider)
 {
     std::string kw = TYPED_KEYWORDS[PickIndex(provider, TYPED_KEYWORDS.size())];
     std::string type = FIELD_TYPES[PickIndex(provider, FIELD_TYPES.size())];
-    std::string field = provider.ConsumeRandomLengthString(16);
-    std::string value = provider.ConsumeRandomLengthString(16);
+    std::string field = provider.ConsumeRandomLengthString(MAX_FIELD_LENGTH);
+    std::string value = provider.ConsumeRandomLengthString(MAX_FIELD_LENGTH);
     if (kw == "^IN" || kw == "^NOT_IN") {
         return kw + " " + type + " " + field + " ^START " + value + " ^END";
     }
@@ -63,7 +67,7 @@ std::string BuildTypedKeyword(FuzzedDataProvider &provider)
 std::string BuildSingleFieldKeyword(FuzzedDataProvider &provider)
 {
     std::string kw = SINGLE_FIELD_KEYWORDS[PickIndex(provider, SINGLE_FIELD_KEYWORDS.size())];
-    std::string field = provider.ConsumeRandomLengthString(16);
+    std::string field = provider.ConsumeRandomLengthString(MAX_FIELD_LENGTH);
     return kw + " " + field;
 }
 
@@ -78,17 +82,17 @@ std::string BuildNoParamKeyword(FuzzedDataProvider &provider)
         return kw + " " + BOOL_TOKENS[PickIndex(provider, BOOL_TOKENS.size())];
     }
     if (kw == "^IN_KEYS") {
-        return kw + " ^START " + provider.ConsumeRandomLengthString(8) + " ^END";
+        return kw + " ^START " + provider.ConsumeRandomLengthString(MAX_SHORT_TEXT_LENGTH) + " ^END";
     }
     return kw;
 }
 
 std::string BuildStructuredQuery(FuzzedDataProvider &provider)
 {
-    size_t count = provider.ConsumeIntegralInRange<size_t>(1, 8);
+    size_t count = provider.ConsumeIntegralInRange<size_t>(1, MAX_QUERY_SEGMENT_COUNT);
     std::string query;
     for (size_t i = 0; i < count; ++i) {
-        size_t branch = provider.ConsumeIntegralInRange<size_t>(0, 2);
+        size_t branch = provider.ConsumeIntegralInRange<size_t>(0, QUERY_BRANCH_COUNT - 1);
         if (branch == 0) {
             query += BuildTypedKeyword(provider);
         } else if (branch == 1) {
