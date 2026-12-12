@@ -116,11 +116,11 @@ private:
     uint32_t type_ = QOS_HML;
     PipeInfo pipe_;
     DeviceId device_;
-    uint32_t mtu_;
+    std::atomic<uint32_t> mtu_;
     Time expireTime_ = std::chrono::steady_clock::now() + MAX_DELAY;
 
-    int32_t socket_ = INVALID_SOCKET_ID;
-    int32_t bindState_ = -1;
+    std::atomic<int32_t> socket_ = INVALID_SOCKET_ID;
+    std::atomic<int32_t> bindState_ = -1;
     int32_t softBusError_ = 0;
     std::string networkId_;
 };
