@@ -853,7 +853,11 @@ void KVDBGeneralStore::ObserverProxy::OnChange(const DistributedDB::KvStoreChang
 
 void KVDBGeneralStore::ObserverProxy::SaveChangeData(const DistributedDB::KvStoreChangedData &data)
 {
-    if (store_ == nullptr || !store_->IsValid()) {
+    if (store_ == nullptr) {
+        return;
+    }
+    KvDelegate *delegate = store_->delegate_;
+    if (delegate == nullptr) {
         return;
     }
     std::vector<DistributedDB::Entry> values;
@@ -878,7 +882,7 @@ void KVDBGeneralStore::ObserverProxy::SaveChangeData(const DistributedDB::KvStor
         data.insert(data.end(), entry.value.begin(), entry.value.end());
         values.push_back({ entry.key, data });
     }
-    store_->delegate_->PutLocalBatch(values);
+    delegate->PutLocalBatch(values);
 }
 
 void KVDBGeneralStore::ObserverProxy::ConvertChangeData(const std::list<DBEntry> &entries, std::vector<Values> &values)

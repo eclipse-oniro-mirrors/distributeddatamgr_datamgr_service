@@ -13,4 +13,4 @@
  * limitations under the License.
  */
 
-FUZZ
+^EQUAL STRING field value ^AND ^IN INTEGER num ^START 1 2 ^END ^LIMIT 10 0
