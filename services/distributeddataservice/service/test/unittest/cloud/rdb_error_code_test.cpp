@@ -62,6 +62,20 @@ HWTEST_F(RdbErrorCodeTest, BuildErrorMessage002, TestSize.Level0)
 }
 
 /**
+ * @tc.name: BuildErrorMessage003
+ * @tc.desc: 验证detailCode!=0且errorMessage为空时返回空字符串（新增分支覆盖）
+ * @tc.type: FUNC
+ */
+HWTEST_F(RdbErrorCodeTest, BuildErrorMessage003, TestSize.Level0)
+{
+    auto result = RdbGeneralStore::BuildErrorMessage(8388636, "");
+    EXPECT_EQ(result, "");
+
+    result = RdbGeneralStore::BuildErrorMessage(8388629, "");
+    EXPECT_EQ(result, "");
+}
+
+/**
  * @tc.name: RdbGeneralStoreConvertStatus001
  * @tc.desc: 验证CLOUD_ASSET_SPACE_INSUFFICIENT和SKIP_WHEN_CLOUD_SPACE_INSUFFICIENT都映射到E_NO_SPACE_FOR_ASSET
  * @tc.type: FUNC
