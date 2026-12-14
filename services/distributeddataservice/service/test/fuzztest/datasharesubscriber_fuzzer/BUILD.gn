@@ -103,6 +103,7 @@ ohos_fuzztest("DataShareSubscriberFuzzTest") {
     "${data_service_path}/service/data_share/subscriber_managers/rdb_subscriber_manager.cpp",
     "${data_service_path}/service/data_share/sys_event_subscriber.cpp",
     "${data_service_path}/service/kvdb/user_delegate.cpp",
+    "${data_service_path}/service/permission/src/permission_validator.cpp",
     "${data_service_path}/service/permission/src/permit_delegate.cpp",
     "datasharesubscriber_fuzzer.cpp",
   ]
@@ -112,6 +113,7 @@ ohos_fuzztest("DataShareSubscriberFuzzTest") {
     "${data_service_path}/adapter/communicator:distributeddata_communicator",
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/framework:distributeddatasvcfwk",
+    "${data_service_path}/service/bootstrap:distributeddata_bootstrap",
     "${data_service_path}/service/config:distributeddata_config",
   ]
 
