@@ -56,6 +56,7 @@ using namespace testing;
 
 namespace OHOS::Test {
 namespace DistributedDataTest {
+static constexpr size_t MAX_UDMF_TYPES_COUNT = 1000;
 class UdmfAuthGuardMock : public SecurityGuardDelegate {
 public:
     Status Start() override
@@ -998,6 +999,54 @@ HWTEST_F(
     ASSERT_TRUE(prepare.QueryDataLoadToken(key, retained));
     EXPECT_EQ(retained.generation, replacement.generation);
     EXPECT_TRUE(prepare.CompleteDataLoad(key, replacement));
+}
+
+/**
+ * @tc.name: SetDelayInfo_TypesExceedLimit_RejectsWithoutStoreOrRegistration
+ * @tc.desc: Oversized types collection is rejected before store write or origin registration.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfServiceAuthEntryTest, SetDelayInfo_TypesExceedLimit_RejectsWithoutStoreOrRegistration, TestSize.Level1)
+{
+    EXPECT_CALL(*store_, PutDelayData(_, _)).Times(0);
+    UdmfServiceImpl service;
+    sptr<RecordingDelayOrigin> origin = new RecordingDelayOrigin();
+    DataLoadInfo info;
+    info.sequenceKey = "types_exceed";
+    for (size_t i = 0; i <= MAX_UDMF_TYPES_COUNT; ++i) {
+        info.types.emplace("type" + std::to_string(i));
+    }
+    std::string key;
+    EXPECT_EQ(service.SetDelayInfo(info, origin->AsObject(), key), UDMF::E_INVALID_PARAMETERS);
+    EXPECT_TRUE(key.empty());
+    EXPECT_EQ(DelayDataPrepareContainer::GetInstance().QueryDataLoadCallbackSize(), 0);
+    EXPECT_EQ(origin->calls, 0);
+    EXPECT_EQ(guard_.requests_, 0);
+}
+
+/**
+ * @tc.name: SetDelayInfo_TypesAtLimit_ProceedsToStore
+ * @tc.desc: Types collection at the limit is accepted and reaches the store write path.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfServiceAuthEntryTest, SetDelayInfo_TypesAtLimit_ProceedsToStore, TestSize.Level1)
+{
+    UseNativeDelayIdentity();
+    sptr<RecordingDelayOrigin> origin = new RecordingDelayOrigin();
+    EXPECT_CALL(*store_, PutDelayData(_, _)).WillOnce(Return(UDMF::E_OK));
+    EXPECT_CALL(*store_, SetRemotePullStartNotify()).WillOnce(Return(UDMF::E_OK));
+    UdmfServiceImpl service;
+    DataLoadInfo info;
+    info.sequenceKey = "types_at_limit";
+    info.recordCount = 1;
+    for (size_t i = 0; i < MAX_UDMF_TYPES_COUNT; ++i) {
+        info.types.emplace("type" + std::to_string(i));
+    }
+    std::string key;
+    EXPECT_EQ(service.SetDelayInfo(info, origin->AsObject(), key), UDMF::E_OK);
+    keys_.push_back({ key, 0 });
 }
 
 /**

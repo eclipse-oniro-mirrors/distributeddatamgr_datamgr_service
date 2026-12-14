@@ -88,6 +88,7 @@ constexpr uint32_t FOUNDATION_UID = 5523;
 constexpr int32_t UID_TRANSFORM_DIVISOR = 200000;
 constexpr const char *IS_ENTERPRISE_DEVICE = "const.edm.is_enterprise_device";
 constexpr const char *ENTERPRISE_DEVICE_TRUE = "true";
+static constexpr size_t MAX_UDMF_TYPES_COUNT = 1000;
 
 bool IsEnterpriseDevice()
 {
@@ -1664,6 +1665,10 @@ int32_t UdmfServiceImpl::SetDelayInfo(
     uint32_t callingTokenId = static_cast<uint32_t>(IPCSkeleton::GetCallingTokenID());
     if (!IsDraggable(callingTokenId)) {
         return E_NO_PERMISSION;
+    }
+    if (dataLoadInfo.types.size() > MAX_UDMF_TYPES_COUNT) {
+        ZLOGE("types count exceeds limit: %{public}zu", dataLoadInfo.types.size());
+        return E_INVALID_PARAMETERS;
     }
     UnifiedData delayData;
     CustomOption option = { .intention = UD_INTENTION_DRAG, .tokenId = callingTokenId };
