@@ -16,10 +16,14 @@
 #ifndef DATASHARESERVICE_PROXY_DATA_SUBSCRIBER_MANAGER_H
 #define DATASHARESERVICE_PROXY_DATA_SUBSCRIBER_MANAGER_H
 
+#include <map>
+#include <mutex>
+
 #include "bundle_mgr_proxy.h"
 #include "concurrent_map.h"
 #include "data_proxy_observer.h"
 #include "dataproxy_handle_common.h"
+#include "iremote_object.h"
 
 namespace OHOS::DataShare {
 struct ProxyDataKey {
@@ -40,9 +44,12 @@ public:
     DataProxyErrorCode Add(const ProxyDataKey &key, const sptr<IProxyDataObserver> &observer,
         const BundleInfo &callerBundleInfo);
     DataProxyErrorCode Delete(const ProxyDataKey &key, const int32_t &userId);
+    void Delete(uint32_t tokenId);
     void Emit(const std::vector<ProxyDataKey> &keys, const std::map<DataShareObserver::ChangeType,
         std::vector<DataShareProxyData>> &datas, const int32_t &userId);
     void Clear();
+
+    void OnObserverDied(const sptr<IRemoteObject> &died);
 
 private:
 struct ObserverNode {
@@ -54,12 +61,26 @@ struct ObserverNode {
     int32_t userId;
 };
 
+    class ObserverDeathRecipient : public IRemoteObject::DeathRecipient {
+    public:
+        ObserverDeathRecipient() = default;
+        ~ObserverDeathRecipient() override = default;
+        void OnRemoteDied(const wptr<IRemoteObject> &object) override;
+    };
+
     bool CheckAllowList(const std::vector<std::string> &allowList,
         const std::string &callerAppIdentifier);
     static DataProxyChangeInfo BuildChangeInfo(const DataShareObserver::ChangeType &type,
         const DataShareProxyData &data);
+
+    void RegisterObserverDeath(const sptr<IProxyDataObserver> &observer);
+    void UnregisterObserverDeath(const sptr<IProxyDataObserver> &observer);
     ProxyDataSubscriberManager() = default;
     ConcurrentMap<ProxyDataKey, std::vector<ObserverNode>> ProxyDataCache_;
+    std::mutex quotaMutex_;
+    std::mutex deathMutex_;
+    std::map<sptr<IRemoteObject>, uint32_t> observerRefs_;
+    sptr<ObserverDeathRecipient> deathRecipient_;
 };
 } // namespace OHOS::DataShare
 #endif // DATASHARESERVICE_PROXY_DATA_SUBSCRIBER_MANAGER_H

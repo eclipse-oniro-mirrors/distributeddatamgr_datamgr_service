@@ -18,10 +18,13 @@
 
 #include <cinttypes>
 
+#include "datashare_errno.h"
+#include "hiview_fault_adapter.h"
 #include "ipc_skeleton.h"
 #include "general/load_config_data_info_strategy.h"
 #include "log_print.h"
 #include "published_data.h"
+#include "subscriber_quota.h"
 #include "utils.h"
 #include "utils/anonymous.h"
 
@@ -35,38 +38,92 @@ PublishedDataSubscriberManager &PublishedDataSubscriberManager::GetInstance()
 int PublishedDataSubscriberManager::Add(const PublishedDataKey &key,
     const sptr<IDataProxyPublishedDataObserver> observer, uint32_t firstCallerTokenId, int32_t userId)
 {
-    publishedDataCache_.Compute(
-        key, [&observer, &firstCallerTokenId, userId, this](const PublishedDataKey &key,
-        std::vector<ObserverNode> &value) {
-            ZLOGI("add publish subscriber, uri %{public}s tokenId 0x%{public}x",
-                URIUtils::Anonymous(key.key).c_str(), firstCallerTokenId);
+    uint32_t callerTokenId = IPCSkeleton::GetCallingTokenID();
+    uint64_t callerCount = 0;
+    uint64_t totalCount = 0;
+    bool quotaRejected = false;
+    sptr<IDataProxyPublishedDataObserver> replacedObserver = nullptr;
+    {
+        std::lock_guard<std::mutex> quotaLock(quotaMutex_);
+        CountSubscriptions(callerTokenId, callerCount, totalCount);
+        bool quotaExceeded = IsQuotaExceeded(callerCount, totalCount);
+        publishedDataCache_.Compute(
+            key, [&observer, &firstCallerTokenId, &callerTokenId, userId, quotaExceeded, &quotaRejected,
+                &replacedObserver](const PublishedDataKey &key,
+            std::vector<ObserverNode> &value) {
+                ZLOGI("add publish subscriber, uri %{public}s tokenId 0x%{public}x",
+                    URIUtils::Anonymous(key.key).c_str(), firstCallerTokenId);
+                for (auto &node : value) {
+                    if (node.firstCallerTokenId == firstCallerTokenId) {
+                        replacedObserver = node.observer;
+                        node.observer = observer;
+                        node.enabled = true;
+                        node.isNotifyOnEnabled = false;
+                        node.callerTokenId = callerTokenId;
+                        node.callerPid = static_cast<uint32_t>(IPCSkeleton::GetCallingPid());
+                        node.userId = userId;
+                        return true;
+                    }
+                }
+                if (quotaExceeded) {
+                    quotaRejected = true;
+                    return !value.empty();
+                }
+                value.emplace_back(observer, firstCallerTokenId, callerTokenId,
+                    IPCSkeleton::GetCallingPid(), userId);
+                return true;
+            });
+    }
+    if (quotaRejected) {
+        ReportQuotaExceeded(key, callerTokenId, callerCount, totalCount);
+        return E_ERROR;
+    }
+    if (replacedObserver == nullptr) {
+        RegisterObserverDeath(observer);
+    } else if (replacedObserver != observer) {
+        UnregisterObserverDeath(replacedObserver);
+        RegisterObserverDeath(observer);
+    }
+    return E_OK;
+}
+
+void PublishedDataSubscriberManager::CountSubscriptions(uint32_t callerTokenId, uint64_t &callerCount,
+    uint64_t &totalCount)
+{
+    publishedDataCache_.ForEach(
+        [&callerTokenId, &callerCount, &totalCount](const PublishedDataKey &cacheKey,
+            std::vector<ObserverNode> &value) {
+            totalCount += value.size();
             for (auto &node : value) {
-                if (node.firstCallerTokenId == firstCallerTokenId) {
-                    node.observer = observer;
-                    node.enabled = true;
-                    node.isNotifyOnEnabled = false;
-                    node.callerTokenId = IPCSkeleton::GetCallingTokenID();
-                    node.callerPid = static_cast<uint32_t>(IPCSkeleton::GetCallingPid());
-                    node.userId = userId;
-                    return true;
+                if (node.callerTokenId == callerTokenId) {
+                    callerCount++;
                 }
             }
-            value.emplace_back(observer, firstCallerTokenId, IPCSkeleton::GetCallingTokenID(),
-                IPCSkeleton::GetCallingPid(), userId);
-            return true;
+            return false;
         });
-    return E_OK;
+}
+
+void PublishedDataSubscriberManager::ReportQuotaExceeded(const PublishedDataKey &key, uint32_t callerTokenId,
+    uint64_t callerCount, uint64_t totalCount)
+{
+    ZLOGE("subscribe quota exceeded, uri %{public}s tokenId 0x%{public}x callerCount %{public}" PRIu64
+        " totalCount %{public}" PRIu64, URIUtils::Anonymous(key.key).c_str(), callerTokenId, callerCount,
+        totalCount);
+    HiViewFaultAdapter::ReportDataFault({ HiViewFaultAdapter::subscriberExceedLimit, key.bundleName, "", "",
+        "SubscribePublishedData", E_ERROR, FormatCallerTokenId(callerTokenId) });
 }
 
 int PublishedDataSubscriberManager::Delete(const PublishedDataKey &key, uint32_t firstCallerTokenId)
 {
+    std::vector<sptr<IDataProxyPublishedDataObserver>> erasedObservers;
     auto result =
-        publishedDataCache_.ComputeIfPresent(key, [&firstCallerTokenId](const auto &key,
+        publishedDataCache_.ComputeIfPresent(key, [&firstCallerTokenId, &erasedObservers](const auto &key,
             std::vector<ObserverNode> &value) {
             for (auto it = value.begin(); it != value.end();) {
                 if (it->firstCallerTokenId == firstCallerTokenId) {
                     ZLOGI("delete publish subscriber, uri %{public}s tokenId 0x%{public}x",
                         URIUtils::Anonymous(key.key).c_str(), firstCallerTokenId);
+                    erasedObservers.emplace_back(it->observer);
                     it = value.erase(it);
                 } else {
                     it++;
@@ -74,23 +131,54 @@ int PublishedDataSubscriberManager::Delete(const PublishedDataKey &key, uint32_t
             }
             return !value.empty();
         });
+    for (auto &erasedObserver : erasedObservers) {
+        UnregisterObserverDeath(erasedObserver);
+    }
     return result ? E_OK : E_SUBSCRIBER_NOT_EXIST;
 }
 
 void PublishedDataSubscriberManager::Delete(uint32_t callerTokenId, uint32_t callerPid)
 {
-    publishedDataCache_.EraseIf([&callerTokenId, &callerPid](const auto &key, std::vector<ObserverNode> &value) {
-        for (auto it = value.begin(); it != value.end();) {
-            if (it->callerTokenId == callerTokenId && it->callerPid == callerPid) {
-                ZLOGI("erase start, uri is %{public}s, tokenId is 0x%{public}x, pid is %{public}d",
-                    URIUtils::Anonymous(key.key).c_str(), callerTokenId, callerPid);
-                it = value.erase(it);
-            } else {
-                it++;
+    std::vector<sptr<IDataProxyPublishedDataObserver>> erasedObservers;
+    publishedDataCache_.EraseIf(
+        [&callerTokenId, &callerPid, &erasedObservers](const auto &key, std::vector<ObserverNode> &value) {
+            for (auto it = value.begin(); it != value.end();) {
+                if (it->callerTokenId == callerTokenId && it->callerPid == callerPid) {
+                    ZLOGI("erase start, uri is %{public}s, tokenId is 0x%{public}x, pid is %{public}d",
+                        URIUtils::Anonymous(key.key).c_str(), callerTokenId, callerPid);
+                    erasedObservers.emplace_back(it->observer);
+                    it = value.erase(it);
+                } else {
+                    it++;
+                }
             }
-        }
-        return value.empty();
-    });
+            return value.empty();
+        });
+    for (auto &erasedObserver : erasedObservers) {
+        UnregisterObserverDeath(erasedObserver);
+    }
+}
+
+void PublishedDataSubscriberManager::Delete(uint32_t tokenId)
+{
+    std::vector<sptr<IDataProxyPublishedDataObserver>> erasedObservers;
+    publishedDataCache_.EraseIf(
+        [&tokenId, &erasedObservers](const auto &key, std::vector<ObserverNode> &value) {
+            for (auto it = value.begin(); it != value.end();) {
+                if (it->callerTokenId == tokenId || it->firstCallerTokenId == tokenId) {
+                    ZLOGI("erase subscriber on uninstall, uri is %{public}s, tokenId is 0x%{public}x",
+                        URIUtils::Anonymous(key.key).c_str(), tokenId);
+                    erasedObservers.emplace_back(it->observer);
+                    it = value.erase(it);
+                } else {
+                    it++;
+                }
+            }
+            return value.empty();
+        });
+    for (auto &erasedObserver : erasedObservers) {
+        UnregisterObserverDeath(erasedObserver);
+    }
 }
 
 int PublishedDataSubscriberManager::Disable(const PublishedDataKey &key, uint32_t firstCallerTokenId)
@@ -195,9 +283,101 @@ void PublishedDataSubscriberManager::PutInto(
     }
 }
 
+void PublishedDataSubscriberManager::RegisterObserverDeath(
+    const sptr<IDataProxyPublishedDataObserver> &observer)
+{
+    if (observer == nullptr) {
+        return;
+    }
+    auto remoteObj = observer->AsObject();
+    if (remoteObj == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(deathMutex_);
+    if (deathRecipient_ == nullptr) {
+        deathRecipient_ = new (std::nothrow)ObserverDeathRecipient();
+        if (deathRecipient_ == nullptr) {
+            return;
+        }
+    }
+    auto it = observerRefs_.find(remoteObj);
+    if (it != observerRefs_.end()) {
+        it->second++;
+        return;
+    }
+    if (!remoteObj->AddDeathRecipient(deathRecipient_)) {
+        ZLOGW("AddDeathRecipient failed, no death notification for this observer");
+        return;
+    }
+    observerRefs_.emplace(remoteObj, 1);
+}
+
+void PublishedDataSubscriberManager::UnregisterObserverDeath(
+    const sptr<IDataProxyPublishedDataObserver> &observer)
+{
+    if (observer == nullptr) {
+        return;
+    }
+    auto remoteObj = observer->AsObject();
+    if (remoteObj == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(deathMutex_);
+    auto it = observerRefs_.find(remoteObj);
+    if (it == observerRefs_.end() || it->second == 0) {
+        return;
+    }
+    if (--it->second == 0) {
+        if (deathRecipient_ != nullptr) {
+            remoteObj->RemoveDeathRecipient(deathRecipient_);
+        }
+        observerRefs_.erase(it);
+    }
+}
+
+void PublishedDataSubscriberManager::OnObserverDied(const sptr<IRemoteObject> &died)
+{
+    if (died == nullptr) {
+        return;
+    }
+    publishedDataCache_.EraseIf([&died](const auto &key, std::vector<ObserverNode> &value) {
+        for (auto it = value.begin(); it != value.end();) {
+            if (it->observer != nullptr && it->observer->AsObject() == died) {
+                ZLOGI("observer died, erase publish subscriber, uri %{public}s",
+                    URIUtils::Anonymous(key.key).c_str());
+                it = value.erase(it);
+            } else {
+                it++;
+            }
+        }
+        return value.empty();
+    });
+    std::lock_guard<std::mutex> lock(deathMutex_);
+    observerRefs_.erase(died);
+    if (deathRecipient_ != nullptr) {
+        died->RemoveDeathRecipient(deathRecipient_);
+    }
+}
+
+void PublishedDataSubscriberManager::ObserverDeathRecipient::OnRemoteDied(const wptr<IRemoteObject> &object)
+{
+    auto died = object.promote();
+    if (died == nullptr) {
+        return;
+    }
+    PublishedDataSubscriberManager::GetInstance().OnObserverDied(died);
+}
+
 void PublishedDataSubscriberManager::Clear()
 {
     publishedDataCache_.Clear();
+    std::lock_guard<std::mutex> lock(deathMutex_);
+    for (auto &[remoteObj, count] : observerRefs_) {
+        if (remoteObj != nullptr && deathRecipient_ != nullptr) {
+            remoteObj->RemoveDeathRecipient(deathRecipient_);
+        }
+    }
+    observerRefs_.clear();
 }
 
 int PublishedDataSubscriberManager::GetCount(const PublishedDataKey &key)
