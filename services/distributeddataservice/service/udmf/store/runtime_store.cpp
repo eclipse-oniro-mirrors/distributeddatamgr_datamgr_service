@@ -44,6 +44,29 @@ using Anonymous = OHOS::DistributedData::Anonymous;
 using DmAdapter = OHOS::DistributedData::DeviceManagerAdapter;
 constexpr const char *SUMMARY_SUFIX = "#summary";
 
+namespace {
+// Older senders stored records without a separate summary entry.
+Summary CalculateLegacySummary(const UnifiedData &data)
+{
+    Summary summary;
+    for (const auto &record : data.GetRecords()) {
+        if (record == nullptr) {
+            continue;
+        }
+        auto entries = record->GetEntries();
+        if (entries == nullptr) {
+            continue;
+        }
+        for (const auto &[type, value] : *entries) {
+            auto size = ObjectUtils::GetValueSize(value, false);
+            summary.summary[type] += size;
+            summary.totalSize += size;
+        }
+    }
+    return summary;
+}
+} // namespace
+
 RuntimeStore::RuntimeStore(const std::string &storeId) : storeId_(storeId)
 {
     UpdateTime();
@@ -210,11 +233,9 @@ Status RuntimeStore::GetSummary(UnifiedKey &key, Summary &summary)
         }
         UDDetails details {};
         if (PreProcessUtils::GetDetailsFromUData(unifiedData, details)) {
-            status = PreProcessUtils::GetSummaryFromDetails(details, summary);
-            if (status != E_OK) {
-                return status;
-            }
+            return PreProcessUtils::GetSummaryFromDetails(details, summary);
         }
+        summary = CalculateLegacySummary(unifiedData);
         return E_OK;
     }
     auto status = DataHandler::UnmarshalEntries(value, summary, TAG::TAG_SUMMARY);
