@@ -16,6 +16,7 @@
 
 #include "delay_data_acquire_container.h"
 #include "delay_data_prepare_container.h"
+#include "distributeddata_udmf_ipc_interface_code.h"
 #include "iremote_stub.h"
 #include "synced_device_container.h"
 
@@ -576,7 +577,8 @@ HWTEST_F(UdmfDelayDataContainerTest, CacheBounds_EntryLimitExpiryAndTokenRemoval
     sptr<IRemoteObject> remote;
     sptr<IUdmfNotifier> callback = new UdmfNotifierProxy(remote);
     for (size_t i = 0; i < container.MAX_DELAY_ENTRIES; ++i) {
-        ASSERT_TRUE(container.RegisterDataLoadCallback("limit-" + std::to_string(i), callback, 17));
+        uint32_t tokenId = 100 + i / container.MAX_ENTRIES_PER_TOKEN;
+        ASSERT_TRUE(container.RegisterDataLoadCallback("limit-" + std::to_string(i), callback, tokenId));
     }
     EXPECT_FALSE(container.RegisterDataLoadCallback("overflow", callback, 17));
     EXPECT_EQ(container.QueryDataLoadCallbackSize(), static_cast<int>(container.MAX_DELAY_ENTRIES));
@@ -718,12 +720,82 @@ HWTEST_F(UdmfDelayDataContainerTest, ExecDataLoadCallback_ReceiverFailure_Retain
 
 class CountingDelayOrigin final : public IRemoteStub<IUdmfNotifier> {
 public:
+    int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
+    {
+        requestCode = code;
+        flags = option.GetFlags();
+        return E_OK;
+    }
+    uint32_t requestCode = UINT32_MAX;
+    int flags = MessageOption::TF_SYNC;
     void HandleDelayObserver(const std::string &, const DataLoadInfo &) override
     {
         ++calls;
     }
     int calls = 0;
 };
+
+/**
+ * @tc.name: HandleDelayObserver_Proxy_SendsOneWay
+ * @tc.desc: The provider notification must not wait for a business reply.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, HandleDelayObserver_Proxy_SendsOneWay, TestSize.Level1)
+{
+    sptr<CountingDelayOrigin> origin = new CountingDelayOrigin();
+    UdmfNotifierProxy proxy(origin->AsObject());
+    proxy.HandleDelayObserver("key", DataLoadInfo());
+    EXPECT_EQ(origin->requestCode, static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER));
+    EXPECT_NE(origin->flags & MessageOption::TF_ASYNC, 0);
+}
+
+/**
+ * @tc.name: RegisterDataLoadCallback_TokenLimit_AllowsReplacementAndReclaimsCapacity
+ * @tc.desc: A full source can refresh a key without consuming another source's quota.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, RegisterDataLoadCallback_TokenLimit_AllowsReplacementAndReclaimsCapacity,
+    TestSize.Level1)
+{
+    auto &container = DelayDataPrepareContainer::GetInstance();
+    sptr<CountingDelayOrigin> origin = new CountingDelayOrigin();
+    for (size_t i = 0; i < container.MAX_ENTRIES_PER_TOKEN; ++i) {
+        ASSERT_TRUE(container.RegisterDataLoadCallback(std::to_string(i), origin, 17));
+    }
+    EXPECT_FALSE(container.RegisterDataLoadCallback("extra", origin, 17));
+    EXPECT_TRUE(container.RegisterDataLoadCallback("0", origin, 17));
+    EXPECT_TRUE(container.RegisterDataLoadCallback("other", origin, 18));
+    EXPECT_FALSE(container.RegisterDataLoadCallback("other", origin, 17));
+    container.Remove("0");
+    EXPECT_TRUE(container.RegisterDataLoadCallback("extra", origin, 17));
+}
+
+/**
+ * @tc.name: HandleDelayLoad_AtWaitLimit_SkipsDispatchAndAllowsRetry
+ * @tc.desc: A saturated pool leaves the pending registration available for retry.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, HandleDelayLoad_AtWaitLimit_SkipsDispatchAndAllowsRetry, TestSize.Level1)
+{
+    auto &container = DelayDataPrepareContainer::GetInstance();
+    sptr<CountingDelayOrigin> origin = new CountingDelayOrigin();
+    QueryOption query;
+    query.key = "pending";
+    ASSERT_TRUE(container.RegisterDataLoadCallback(query.key, origin, 17));
+    UnifiedData output;
+    BlockDelayData pending;
+    container.activeWaits_ = container.MAX_CONCURRENT_WAITS;
+    EXPECT_EQ(container.HandleDelayLoad(query, output), DelayLoadStatus::WAITING);
+    EXPECT_FALSE(container.QueryBlockDelayData(query.key, pending));
+    EXPECT_EQ(origin->calls, 0);
+    container.activeWaits_ = 0;
+    EXPECT_EQ(container.HandleDelayLoad(query, output), DelayLoadStatus::WAITING);
+    EXPECT_EQ(origin->calls, 1);
+    EXPECT_EQ(container.activeWaits_, 0u);
+}
 
 /**
  * @tc.name: ReleaseDataLoad_RetryAndReplacement_OnlyMatchingAttemptCanFinish

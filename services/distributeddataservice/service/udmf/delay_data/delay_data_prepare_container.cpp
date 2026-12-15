@@ -15,6 +15,7 @@
 
 #define LOG_TAG "DelayDataPrepareContainer"
 #include "delay_data_prepare_container.h"
+#include <algorithm>
 #include "log_print.h"
 
 namespace OHOS {
@@ -56,6 +57,10 @@ DelayLoadStatus DelayDataPrepareContainer::GetOrCreateDelivery(
     if (it != blockDelayDataCache_.end() && it->second.tokenId != query.tokenId) {
         return DelayLoadStatus::NO_PERMISSION;
     }
+    // Count callers, including concurrent reads sharing the same delivery.
+    if (activeWaits_ >= MAX_CONCURRENT_WAITS) {
+        return DelayLoadStatus::WAITING;
+    }
     if (it == blockDelayDataCache_.end()) {
         auto block =
             std::make_shared<BlockData<std::optional<DelayDeliveryResult>, std::chrono::milliseconds>>(WAIT_TIME);
@@ -66,6 +71,7 @@ DelayLoadStatus DelayDataPrepareContainer::GetOrCreateDelivery(
         it = blockDelayDataCache_.emplace(query.key, std::move(pending)).first;
     }
     delivery = it->second;
+    ++activeWaits_;
     return DelayLoadStatus::WAITING;
 }
 
@@ -79,7 +85,7 @@ DelayLoadStatus DelayDataPrepareContainer::HandleDelayLoad(
     sptr<IUdmfNotifier> callback;
     BlockDelayData current;
     auto status = GetOrCreateDelivery(query, current, callback);
-    if (status != DelayLoadStatus::WAITING) {
+    if (status != DelayLoadStatus::WAITING || !current.blockData) {
         return status;
     }
     if (delivery != nullptr) {
@@ -88,8 +94,12 @@ DelayLoadStatus DelayDataPrepareContainer::HandleDelayLoad(
     if (callback != nullptr) {
         callback->HandleDelayObserver(query.key, DataLoadInfo());
     }
-    return current.blockData ? ReadDelayDelivery(current.blockData->GetValue(), unifiedData)
-                             : DelayLoadStatus::LOAD_ERROR;
+    auto result = current.blockData->GetValue();
+    {
+        std::lock_guard<std::mutex> lock(dataLoadMutex_);
+        --activeWaits_;
+    }
+    return ReadDelayDelivery(result, unifiedData);
 }
 
 bool DelayDataPrepareContainer::RegisterDataLoadCallback(
@@ -97,8 +107,19 @@ bool DelayDataPrepareContainer::RegisterDataLoadCallback(
 {
     PurgeExpired();
     std::lock_guard<std::mutex> lock(dataLoadMutex_);
-    if (key.empty() || callback == nullptr || (origins_.count(key) == 0 && origins_.size() >= MAX_DELAY_ENTRIES)) {
+    if (key.empty() || callback == nullptr) {
         return false;
+    }
+    auto origin = origins_.find(key);
+    if (origin == origins_.end() && origins_.size() >= MAX_DELAY_ENTRIES) {
+        return false;
+    }
+    if (origin == origins_.end() || origin->second.tokenId != sourceTokenId) {
+        size_t count = std::count_if(origins_.begin(), origins_.end(),
+            [sourceTokenId](const auto &entry) { return entry.second.tokenId == sourceTokenId; });
+        if (count >= MAX_ENTRIES_PER_TOKEN) {
+            return false;
+        }
     }
     EraseBlockLocked(key);
     dataLoadCallback_.insert_or_assign(key, callback);

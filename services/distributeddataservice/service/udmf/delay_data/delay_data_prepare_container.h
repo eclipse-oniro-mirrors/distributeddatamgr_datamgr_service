@@ -98,6 +98,9 @@ private:
         bool loading = false;
     };
     static constexpr size_t MAX_DELAY_ENTRIES = 128;
+    static constexpr size_t MAX_ENTRIES_PER_TOKEN = 8;
+    static constexpr size_t MAX_CONCURRENT_WAITS = 4;
+    size_t activeWaits_ = 0;
     static constexpr std::chrono::seconds DELIVERY_LIFETIME{ 30 };
     std::map<std::string, OriginInfo> origins_;
     uint64_t nextGeneration_ = 0;

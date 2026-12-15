@@ -58,11 +58,21 @@ UdmfNotifierProxy::UdmfNotifierProxy(const sptr<IRemoteObject> &impl)
 
 void UdmfNotifierProxy::HandleDelayObserver(const std::string &key, const DataLoadInfo &dataLoadInfo)
 {
+    MessageParcel request;
+    if (!request.WriteInterfaceToken(GetDescriptor()) || !ITypesUtil::Marshal(request, key, dataLoadInfo)) {
+        ZLOGE("status:%{public}d", E_WRITE_PARCEL_ERROR);
+        return;
+    }
+    if (remote_ == nullptr) {
+        ZLOGE("Delay observer is null");
+        return;
+    }
     MessageParcel reply;
-    int32_t status =
-        IPC_SEND(static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER), reply, key, dataLoadInfo);
-    if (status != E_OK) {
-        ZLOGE("status:%{public}d", status);
+    MessageOption option(MessageOption::TF_ASYNC);
+    auto code = static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER);
+    auto result = remote_->SendRequest(code, request, reply, option);
+    if (result != 0) {
+        ZLOGE("SendRequest failed, result = %{public}d!", result);
     }
 }
 

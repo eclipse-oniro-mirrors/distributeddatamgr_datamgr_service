@@ -82,13 +82,19 @@ int32_t UtdNotifierProxy::UnregisterDynamicUtd(const std::vector<std::string> &t
 
 int32_t UtdNotifierProxy::DynamicUtdChange()
 {
-    MessageParcel reply;
-    int32_t status =
-        IPC_SEND(static_cast<uint32_t>(UtdNotifierInterfaceCode::DYNAMIC_UTD_CHANGE), reply);
-    if (status != E_OK) {
-        ZLOGE("status:%{public}d", status);
+    MessageParcel request;
+    if (!request.WriteInterfaceToken(GetDescriptor())) {
+        return E_WRITE_PARCEL_ERROR;
     }
-    return status;
+    MessageParcel reply;
+    MessageOption option(MessageOption::TF_ASYNC);
+    auto code = static_cast<uint32_t>(UtdNotifierInterfaceCode::DYNAMIC_UTD_CHANGE);
+    auto result = remote_->SendRequest(code, request, reply, option);
+    if (result != 0) {
+        ZLOGE("SendRequest failed, result = %{public}d!", result);
+        return E_IPC;
+    }
+    return E_OK;
 }
 } // namespace UDMF
 } // namespace OHOS
