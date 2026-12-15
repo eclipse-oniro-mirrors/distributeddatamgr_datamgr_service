@@ -34,8 +34,8 @@ public:
     // or collect them.
     int32_t SubscribeNavigationManager(const NativePreferences::ActionType& actionType,
         const NativePreferences::LocationPoint &homePoint, const NativePreferences::LocationPoint &companyPoint,
-        const sptr<NativePreferences::IDataFabricAddressCallback> &callback);
-    int32_t UnsubscribeNavigationManager();
+        const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
+    int32_t UnsubscribeNavigationManager(uint64_t generation);
     // The location client recovers itself, this only reports the active subscription for DFX.
     bool OnLocatorRemoved();
     // Geofence has no auto-restart, it is loaded back by the data fabric service; only reports the
@@ -55,7 +55,7 @@ private:
     ~NavigationManager() = default;
     int32_t DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
         const NativePreferences::LocationPoint &companyPoint,
-        const sptr<NativePreferences::IDataFabricAddressCallback> &callback);
+        const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
     int32_t DoUpdateAction(const NativePreferences::LocationPoint &homePoint,
         const NativePreferences::LocationPoint &companyPoint);
     // Waits for a transition in progress to settle, the caller passes its locked mutex_.
@@ -66,6 +66,9 @@ private:
     std::mutex mutex_;
     std::condition_variable stateCond_;
     State state_ = State::NOT_SUBSCRIBED;
+    // Generation of the current owner, 0 when not subscribed. A teardown with another generation is
+    // refused while subscribed, so a replaced subscription is not torn down by its previous owner.
+    uint64_t activeGeneration_ = 0;
 };
 } // End of namespace DataFabricAddress
 } // End of namespace OHOS

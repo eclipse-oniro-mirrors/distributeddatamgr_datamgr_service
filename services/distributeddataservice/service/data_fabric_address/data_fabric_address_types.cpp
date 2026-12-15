@@ -49,6 +49,11 @@ bool ReferenceLocationInfo::Unmarshal(MessageParcel &parcel)
     if (pointsCount > POINTS_MAX_COUNT) {
         return false;
     }
+    // An out-of-range action would otherwise be cached and occupy the single subscriber slot.
+    if (actionValue != static_cast<int32_t>(ActionType::SUBSCRIPTION) &&
+        actionValue != static_cast<int32_t>(ActionType::UPDATE)) {
+        return false;
+    }
     actionType = static_cast<ActionType>(actionValue);
     points.clear();
     for (int32_t i = 0; i < pointsCount; ++i) {

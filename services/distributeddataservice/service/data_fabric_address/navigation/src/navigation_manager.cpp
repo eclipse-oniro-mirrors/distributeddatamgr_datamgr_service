@@ -36,12 +36,13 @@ NavigationManager &NavigationManager::GetInstance()
 
 int32_t NavigationManager::SubscribeNavigationManager(const NativePreferences::ActionType& actionType,
     const NativePreferences::LocationPoint &homePoint, const NativePreferences::LocationPoint &companyPoint,
-    const sptr<NativePreferences::IDataFabricAddressCallback> &callback)
+    const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation)
 {
-    ZLOGI("SubscribeNavigationManager enter, the input action is %{public}d", static_cast<int32_t>(actionType));
+    ZLOGI("SubscribeNavigationManager enter, the input action is %{public}d",
+        static_cast<int32_t>(actionType));
     int32_t ret = NativePreferences::PARAMETER_EXCEPTION;
     if (actionType == NativePreferences::ActionType::SUBSCRIPTION) {
-        ret = DoSubscribeAction(homePoint, companyPoint, callback);
+        ret = DoSubscribeAction(homePoint, companyPoint, callback, generation);
     } else if (actionType == NativePreferences::ActionType::UPDATE) {
         ret = DoUpdateAction(homePoint, companyPoint);
     } else {
@@ -52,13 +53,19 @@ int32_t NavigationManager::SubscribeNavigationManager(const NativePreferences::A
     return ret;
 }
 
-int32_t NavigationManager::UnsubscribeNavigationManager()
+int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
 {
     ZLOGI("UnsubscribeNavigationManager enter.");
     bool wasSubscribed = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         WaitForStableState(lock);
+        // A stale teardown must not clear the state of a replacement subscription. The check only protects
+        // a subscribed manager; when it is not subscribed the teardown must still release the dependencies.
+        if (state_ == State::SUBSCRIBED && generation != activeGeneration_) {
+            ZLOGI("The subscription has been replaced, skip the stale teardown.");
+            return NativePreferences::RUN_OK;
+        }
         // The dependencies are always torn down, even when the manager is not subscribed. A partial failure
         // leaves the state NOT_SUBSCRIBED but may leave one dependency subscribed, retrying releases it.
         wasSubscribed = state_ == State::SUBSCRIBED;
@@ -125,7 +132,7 @@ bool NavigationManager::OnGeofenceRemoved()
 
 int32_t NavigationManager::DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
     const NativePreferences::LocationPoint &companyPoint,
-    const sptr<NativePreferences::IDataFabricAddressCallback> &callback)
+    const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation)
 {
     ZLOGI("DoSubscribeAction enter.");
     bool geofenceServiceAlive = false;
@@ -134,18 +141,20 @@ int32_t NavigationManager::DoSubscribeAction(const NativePreferences::LocationPo
         WaitForStableState(lock);
         // A subscribed manager whose geofence died must not fake a success, rebuild the live view below.
         geofenceServiceAlive = NavigationLiveViewMonitor::GetInstance().IsGeofenceServiceAlive();
-        if (state_ == State::SUBSCRIBED && geofenceServiceAlive) {
+        // The fast path only serves the same owner, a replaced subscription must install its own callback.
+        if (state_ == State::SUBSCRIBED && geofenceServiceAlive && generation == activeGeneration_) {
             ZLOGI("Navigation manager has been subscribed.");
             return NativePreferences::RUN_OK;
         }
         if (state_ == State::SUBSCRIBED) {
-            ZLOGI("The geofence service is offline, resubscribe the live view.");
+            ZLOGI("The subscription generation changed or the geofence service is offline, resubscribe.");
         }
         // The callback is reserved for the reporting capability and is currently only checked to be non-null.
         if (callback == nullptr) {
             ZLOGE("The input callback is null.");
             return NativePreferences::INTERNAL_EXCEPTION;
         }
+        activeGeneration_ = generation;
         state_ = State::SUBSCRIBING;
     }
 
@@ -205,6 +214,12 @@ void NavigationManager::FinishStateChange(State state)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = state;
+        // Clear the generation in the same critical section as the state transition, a later reset could
+        // overwrite the generation of a subscription woken by the notification below. It is cleared on
+        // every NOT_SUBSCRIBED transition so the owner can retry with generation 0.
+        if (state == State::NOT_SUBSCRIBED) {
+            activeGeneration_ = 0;
+        }
     }
     // Notified outside the lock so that the woken caller does not block on it again.
     stateCond_.notify_all();

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 
+#include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
 
 namespace OHOS {
@@ -29,12 +30,22 @@ void SetSubscribeNavigationManagerResult(int32_t result);
 // The hook runs at the beginning of every SubscribeNavigationManager call, it lets a test observe
 // the state of the caller while the navigation manager is being called.
 void SetSubscribeNavigationManagerHook(std::function<void()> hook);
+void SetUnsubscribeNavigationManagerHook(std::function<void()> hook);
 void SetUnsubscribeNavigationManagerResult(int32_t result);
 int32_t GetSubscribeActionCount();
 int32_t GetLastSubscribeAction();
 int32_t GetUnsubscribeManagerCallCount();
 void SetLocatorHadSubscription(bool hadSubscription);
 int32_t GetLocatorRemovedCount();
+// The last generation passed to the unsubscription, used by the tests to prove the generation of
+// the removed cache entry reaches the manager instead of only observing the call count.
+uint64_t GetLastUnsubscribeGeneration();
+// The last generation passed to the subscription, used by the tests to prove a repeat subscription
+// reuses the generation of the cached entry.
+uint64_t GetLastSubscribeGeneration();
+// The last callback passed to the subscription, used by the tests to prove a replaced subscription
+// installs the latest callback of the caller.
+sptr<OHOS::NativePreferences::IDataFabricAddressCallback> GetLastSubscribeCallback();
 
 void ResetNavigationCommonUtilsMock();
 void SetGetDistanceResult(bool result, double distance);

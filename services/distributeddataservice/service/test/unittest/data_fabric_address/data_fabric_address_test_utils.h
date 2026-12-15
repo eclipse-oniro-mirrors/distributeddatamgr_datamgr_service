@@ -17,6 +17,7 @@
 #define DATA_FABRIC_ADDRESS_TEST_UTILS_H
 
 #include <string>
+#include <vector>
 
 #include "data_fabric_address_callback.h"
 #include "iremote_stub.h"
@@ -24,10 +25,38 @@
 namespace OHOS {
 namespace DataFabricAddressTest {
 
+// A local IPCObjectStub refuses death recipients, so the service would reject the callback. This remote
+// accepts the death recipient registered by the service.
+class TestCallbackRemote : public IRemoteObject {
+public:
+    explicit TestCallbackRemote(const std::u16string &descriptor) : IRemoteObject(descriptor) {}
+    ~TestCallbackRemote() override = default;
+    int32_t GetObjectRefCount() override
+    {
+        return 0;
+    }
+    int SendRequest(uint32_t, MessageParcel &, MessageParcel &, MessageOption &) override
+    {
+        return 0;
+    }
+    bool AddDeathRecipient(const sptr<DeathRecipient> &) override
+    {
+        return true;
+    }
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &) override
+    {
+        return true;
+    }
+    int Dump(int, const std::vector<std::u16string> &) override
+    {
+        return 0;
+    }
+};
+
 class TestDataFabricAddressCallbackStub : public IRemoteStub<NativePreferences::IDataFabricAddressCallback> {
 public:
     TestDataFabricAddressCallbackStub()
-        : stableObject_(new IPCObjectStub(NativePreferences::IDataFabricAddressCallback::GetDescriptor()))
+        : stableObject_(new TestCallbackRemote(NativePreferences::IDataFabricAddressCallback::GetDescriptor()))
     {
     }
 

@@ -26,8 +26,13 @@ namespace {
 int32_t g_subscribeResult = 0;
 int32_t g_unsubscribeResult = 0;
 int32_t g_unsubscribeManagerCount = 0;
+uint64_t g_lastSubscribeGeneration = 0;
+uint64_t g_lastUnsubscribeGeneration = 0;
+OHOS::sptr<OHOS::NativePreferences::IDataFabricAddressCallback> g_lastSubscribeCallback;
+
 std::vector<int32_t> g_subscribeActions;
 std::function<void()> g_subscribeActionHook;
+std::function<void()> g_unsubscribeActionHook;
 bool g_locatorHadSubscription = false;
 int32_t g_locatorRemovedCount = 0;
 } // namespace
@@ -44,8 +49,10 @@ NavigationManager &NavigationManager::GetInstance()
 
 int32_t NavigationManager::SubscribeNavigationManager(const ActionType& actionType,
     const LocationPoint &homePoint, const LocationPoint &companyPoint,
-    const sptr<IDataFabricAddressCallback> &callback)
+    const sptr<IDataFabricAddressCallback> &callback, uint64_t generation)
 {
+    g_lastSubscribeGeneration = generation;
+    g_lastSubscribeCallback = callback;
     if (g_subscribeActionHook != nullptr) {
         g_subscribeActionHook();
     }
@@ -53,8 +60,12 @@ int32_t NavigationManager::SubscribeNavigationManager(const ActionType& actionTy
     return g_subscribeResult;
 }
 
-int32_t NavigationManager::UnsubscribeNavigationManager()
+int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
 {
+    g_lastUnsubscribeGeneration = generation;
+    if (g_unsubscribeActionHook != nullptr) {
+        g_unsubscribeActionHook();
+    }
     g_unsubscribeManagerCount++;
     return g_unsubscribeResult;
 }
@@ -89,8 +100,12 @@ void ResetNavigationManagerMock()
     g_subscribeResult = 0;
     g_unsubscribeResult = 0;
     g_unsubscribeManagerCount = 0;
+    g_lastSubscribeGeneration = 0;
+    g_lastUnsubscribeGeneration = 0;
+    g_lastSubscribeCallback = nullptr;
     g_subscribeActions.clear();
     g_subscribeActionHook = nullptr;
+    g_unsubscribeActionHook = nullptr;
     g_locatorHadSubscription = false;
     g_locatorRemovedCount = 0;
 }
@@ -103,6 +118,11 @@ void SetSubscribeNavigationManagerResult(int32_t result)
 void SetSubscribeNavigationManagerHook(std::function<void()> hook)
 {
     g_subscribeActionHook = std::move(hook);
+}
+
+void SetUnsubscribeNavigationManagerHook(std::function<void()> hook)
+{
+    g_unsubscribeActionHook = std::move(hook);
 }
 
 void SetUnsubscribeNavigationManagerResult(int32_t result)
@@ -126,6 +146,21 @@ int32_t GetLastSubscribeAction()
 int32_t GetUnsubscribeManagerCallCount()
 {
     return g_unsubscribeManagerCount;
+}
+
+uint64_t GetLastUnsubscribeGeneration()
+{
+    return g_lastUnsubscribeGeneration;
+}
+
+uint64_t GetLastSubscribeGeneration()
+{
+    return g_lastSubscribeGeneration;
+}
+
+sptr<OHOS::NativePreferences::IDataFabricAddressCallback> GetLastSubscribeCallback()
+{
+    return g_lastSubscribeCallback;
 }
 
 void SetLocatorHadSubscription(bool hadSubscription)
