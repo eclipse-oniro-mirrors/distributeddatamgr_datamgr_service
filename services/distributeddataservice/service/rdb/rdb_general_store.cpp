@@ -1049,7 +1049,8 @@ void RdbGeneralStore::FillSyncDetail(GenProgressDetail &detail, const SyncProces
     detail.progress = process.process;
     detail.code = ConvertStatus(process.errCode);
     uint32_t rawDetailCode = static_cast<uint32_t>(process.cloudErrorInfo.detailCode);
-    detail.dbCode = CloudSyncUtils::ResolveDbCode(rawDetailCode, process.errCode);
+    detail.dbCode = CloudSyncUtils::ResolveDbCode(rawDetailCode, detail.code);
+    detail.code = detail.dbCode;
     detail.detailCode = static_cast<int32_t>(rawDetailCode);
     detail.cloudAction = static_cast<CloudErrorAction>(process.cloudErrorInfo.cloudAction);
     detail.message = CloudSyncUtils::ResolveMessage(
@@ -1473,7 +1474,7 @@ RdbGeneralStore::GenErr RdbGeneralStore::ConvertStatus(DistributedDB::DBStatus s
 
 std::string RdbGeneralStore::BuildErrorMessage(int32_t detailCode, const std::string &errorMessage)
 {
-    if (detailCode == 0) {
+    if (detailCode == 0 || errorMessage.empty()) {
         return errorMessage;
     }
     Serializable::json node;
