@@ -19,6 +19,7 @@
 #include "distributeddata_udmf_ipc_interface_code.h"
 #include "iremote_stub.h"
 #include "synced_device_container.h"
+#include "udmf_types_util.h"
 
 using namespace OHOS::UDMF;
 using namespace testing::ext;
@@ -46,6 +47,8 @@ public:
         container.blockDelayDataCache_.clear();
         container.origins_.clear();
         container.cachedBytes_ = 0;
+        DelayDataAcquireContainer::GetInstance().delayDataCallback_.clear();
+        SyncedDeviceContainer::GetInstance().pulledDeviceInfo_.clear();
     }
 };
 
@@ -576,14 +579,14 @@ HWTEST_F(UdmfDelayDataContainerTest, CacheBounds_EntryLimitExpiryAndTokenRemoval
     auto &container = DelayDataPrepareContainer::GetInstance();
     sptr<IRemoteObject> remote;
     sptr<IUdmfNotifier> callback = new UdmfNotifierProxy(remote);
-    for (size_t i = 0; i < container.MAX_DELAY_ENTRIES; ++i) {
-        uint32_t tokenId = 100 + i / container.MAX_ENTRIES_PER_TOKEN;
+    for (size_t i = 0; i < container.maxDelayEntries; ++i) {
+        uint32_t tokenId = 100 + i / container.maxEntriesPerToken;
         ASSERT_TRUE(container.RegisterDataLoadCallback("limit-" + std::to_string(i), callback, tokenId));
     }
     EXPECT_FALSE(container.RegisterDataLoadCallback("overflow", callback, 17));
-    EXPECT_EQ(container.QueryDataLoadCallbackSize(), static_cast<int>(container.MAX_DELAY_ENTRIES));
+    EXPECT_EQ(container.QueryDataLoadCallbackSize(), static_cast<int>(container.maxDelayEntries));
     container.RemoveByToken(18);
-    EXPECT_EQ(container.QueryDataLoadCallbackSize(), static_cast<int>(container.MAX_DELAY_ENTRIES));
+    EXPECT_EQ(container.QueryDataLoadCallbackSize(), static_cast<int>(container.maxDelayEntries));
     container.PurgeExpired(DelayDataPrepareContainer::Clock::now() + std::chrono::seconds(31));
     EXPECT_EQ(container.QueryDataLoadCallbackSize(), 0);
     EXPECT_TRUE(container.RegisterDataLoadCallback("owner", callback, 17));
@@ -718,7 +721,7 @@ HWTEST_F(UdmfDelayDataContainerTest, ExecDataLoadCallback_ReceiverFailure_Retain
     EXPECT_EQ(container.QueryDataLoadCallbackSize(), 1);
 }
 
-class CountingDelayOrigin final : public IRemoteStub<IUdmfNotifier> {
+class CountingDelayOrigin : public IRemoteStub<IUdmfNotifier> {
 public:
     int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
     {
@@ -745,7 +748,9 @@ HWTEST_F(UdmfDelayDataContainerTest, HandleDelayObserver_Proxy_SendsOneWay, Test
 {
     sptr<CountingDelayOrigin> origin = new CountingDelayOrigin();
     UdmfNotifierProxy proxy(origin->AsObject());
+    ITypesUtil::delayObserverMarshalResult = true;
     proxy.HandleDelayObserver("key", DataLoadInfo());
+    ITypesUtil::delayObserverMarshalResult = false;
     EXPECT_EQ(origin->requestCode, static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER));
     EXPECT_NE(origin->flags & MessageOption::TF_ASYNC, 0);
 }
@@ -761,7 +766,7 @@ HWTEST_F(UdmfDelayDataContainerTest, RegisterDataLoadCallback_TokenLimit_AllowsR
 {
     auto &container = DelayDataPrepareContainer::GetInstance();
     sptr<CountingDelayOrigin> origin = new CountingDelayOrigin();
-    for (size_t i = 0; i < container.MAX_ENTRIES_PER_TOKEN; ++i) {
+    for (size_t i = 0; i < container.maxEntriesPerToken; ++i) {
         ASSERT_TRUE(container.RegisterDataLoadCallback(std::to_string(i), origin, 17));
     }
     EXPECT_FALSE(container.RegisterDataLoadCallback("extra", origin, 17));
@@ -787,7 +792,7 @@ HWTEST_F(UdmfDelayDataContainerTest, HandleDelayLoad_AtWaitLimit_SkipsDispatchAn
     ASSERT_TRUE(container.RegisterDataLoadCallback(query.key, origin, 17));
     UnifiedData output;
     BlockDelayData pending;
-    container.activeWaits_ = container.MAX_CONCURRENT_WAITS;
+    container.activeWaits_ = container.maxConcurrentWaits;
     EXPECT_EQ(container.HandleDelayLoad(query, output), DelayLoadStatus::WAITING);
     EXPECT_FALSE(container.QueryBlockDelayData(query.key, pending));
     EXPECT_EQ(origin->calls, 0);
@@ -1000,6 +1005,127 @@ HWTEST_F(UdmfDelayDataContainerTest, CompleteDataLoad_PrefetchOverlapsNewBlocked
     EXPECT_TRUE(container.QueryBlockDelayData(key, retained));
     EXPECT_EQ(retained.blockData, receiver.blockData);
     EXPECT_TRUE(container.CompleteDelayLoad(key, query.tokenId, &receiver));
+}
+
+class WatchedDelayOrigin final : public CountingDelayOrigin {
+public:
+    bool IsProxyObject() const override
+    {
+        return true;
+    }
+    bool AddDeathRecipient(const sptr<DeathRecipient> &recipient) override
+    {
+        listener = recipient;
+        return true;
+    }
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &recipient) override
+    {
+        if (recipient != listener) {
+            return false;
+        }
+        listener = nullptr;
+        return true;
+    }
+    sptr<DeathRecipient> listener;
+};
+
+/**
+ * @tc.name: DelayReceiver_Deadline_SendsOneWay
+ * @tc.desc: Expired requests notify the receiver once and release the key.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, DelayReceiver_Deadline_SendsOneWay, TestSize.Level1)
+{
+    auto &container = DelayDataAcquireContainer::GetInstance();
+    sptr<CountingDelayOrigin> remote = new CountingDelayOrigin();
+    DelayGetDataInfo info{ .tokenId = 19, .dataCallback = remote->AsObject() };
+    ASSERT_TRUE(container.RegisterDelayDataCallback("expired", info));
+    ITypesUtil::delayDataMarshalResult = true;
+    container.PurgeExpired(DelayDataAcquireContainer::Clock::now() + std::chrono::seconds(31));
+    ITypesUtil::delayDataMarshalResult = false;
+    EXPECT_FALSE(container.IsContainDelayData("expired"));
+    EXPECT_EQ(remote->requestCode, static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_DATA));
+    EXPECT_NE(remote->flags & MessageOption::TF_ASYNC, 0);
+}
+
+/**
+ * @tc.name: DelayReceiver_QuotaAndRetry
+ * @tc.desc: Enforce both limits while permitting same-token retries.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, DelayReceiver_QuotaAndRetry, TestSize.Level1)
+{
+    auto &container = DelayDataAcquireContainer::GetInstance();
+    DelayGetDataInfo info{};
+    for (size_t i = 0; i < container.maxDelayEntries; ++i) {
+        info.tokenId = 1 + i / container.maxEntriesPerToken;
+        ASSERT_TRUE(container.RegisterDelayDataCallback(std::to_string(i), info));
+        if (i + 1 == container.maxEntriesPerToken) {
+            EXPECT_EQ(container.TryRegister("extra", info, nullptr), E_ERROR);
+        }
+    }
+    info.tokenId = 99;
+    EXPECT_EQ(container.TryRegister("extra", info, nullptr), E_ERROR);
+    EXPECT_EQ(container.TryRegister("0", info, nullptr), E_NO_PERMISSION);
+    info.tokenId = 1;
+    EXPECT_TRUE(container.RegisterDelayDataCallback("0", info));
+    container.RemoveByToken(1);
+    EXPECT_FALSE(container.IsContainDelayData("0"));
+    EXPECT_EQ(container.QueryAllDelayKeys().size(), container.maxDelayEntries - container.maxEntriesPerToken);
+    EXPECT_TRUE(container.RegisterDelayDataCallback("extra", info));
+}
+
+/**
+ * @tc.name: DelayCallbacks_DeathAndReplacement
+ * @tc.desc: Late death notifications must leave replacement registrations intact.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, DelayCallbacks_DeathAndReplacement, TestSize.Level1)
+{
+    auto &prepare = DelayDataPrepareContainer::GetInstance();
+    auto &acquire = DelayDataAcquireContainer::GetInstance();
+    sptr<WatchedDelayOrigin> first = new WatchedDelayOrigin();
+    sptr<WatchedDelayOrigin> next = new WatchedDelayOrigin();
+    ASSERT_TRUE(prepare.RegisterDataLoadCallback("key", first, 1));
+    auto stale = first->listener;
+    ASSERT_NE(stale, nullptr);
+    ASSERT_TRUE(prepare.RegisterDataLoadCallback("key", next, 1));
+    EXPECT_EQ(first->listener, nullptr);
+    stale->OnRemoteDied(first->AsObject());
+    EXPECT_EQ(prepare.QueryDataLoadCallbackSize(), 1);
+    DelayGetDataInfo info{ .tokenId = 1, .dataCallback = first->AsObject() };
+    ASSERT_TRUE(acquire.RegisterDelayDataCallback("key", info));
+    ASSERT_NE(first->listener, nullptr);
+    first->listener->OnRemoteDied(first->AsObject());
+    EXPECT_FALSE(acquire.IsContainDelayData("key"));
+    EXPECT_EQ(prepare.QueryDataLoadCallbackSize(), 1);
+    ASSERT_NE(next->listener, nullptr);
+    next->listener->OnRemoteDied(next->AsObject());
+    EXPECT_EQ(prepare.QueryDataLoadCallbackSize(), 0);
+}
+
+/**
+ * @tc.name: SyncedDevices_RefreshAndEvict
+ * @tc.desc: Retain the most recently refreshed unique devices.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDelayDataContainerTest, SyncedDevices_RefreshAndEvict, TestSize.Level1)
+{
+    auto &container = SyncedDeviceContainer::GetInstance();
+    for (size_t i = 0; i < container.maxDevices; ++i) {
+        container.SaveSyncedDeviceInfo(std::to_string(i));
+    }
+    container.SaveSyncedDeviceInfo("0");
+    container.SaveSyncedDeviceInfo("new");
+    auto devices = container.QueryDeviceInfo();
+    ASSERT_EQ(devices.size(), container.maxDevices);
+    EXPECT_EQ(devices.front(), "2");
+    EXPECT_EQ(devices[devices.size() - 2], "0");
+    EXPECT_EQ(devices.back(), "new");
 }
 
 } // namespace OHOS::Test::DistributedDataTest

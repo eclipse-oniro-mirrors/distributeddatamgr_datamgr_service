@@ -25,30 +25,28 @@
 
 namespace OHOS {
 namespace UDMF {
-#define IPC_SEND(code, reply, ...)                                                           \
-    ({                                                                                       \
-        int32_t ipcStatus = E_OK;                                                            \
-        do {                                                                                 \
-            MessageParcel request;                                                           \
-            if (!request.WriteInterfaceToken(GetDescriptor())) {                             \
-                ipcStatus = E_WRITE_PARCEL_ERROR;                                            \
-                break;                                                                       \
-            }                                                                                \
-            if (!ITypesUtil::Marshal(request, ##__VA_ARGS__)) {                              \
-                ipcStatus = E_WRITE_PARCEL_ERROR;                                            \
-                break;                                                                       \
-            }                                                                                \
-            MessageOption option;                                                            \
-            auto result = remote_->SendRequest((code), request, reply, option);              \
-            if (result != 0) {                                                               \
-                ZLOGE("SendRequest failed, result = %{public}d!", result);                   \
-                ipcStatus = E_IPC;                                                           \
-                break;                                                                       \
-            }                                                                                \
-            ITypesUtil::Unmarshal(reply, ipcStatus);                                         \
-        } while (0);                                                                         \
-        ipcStatus;                                                                           \
-    })
+namespace {
+template<typename T>
+void SendNotification(const sptr<IRemoteObject> &remote, const std::u16string &descriptor,
+    UdmfNotifierInterfaceCode code, const std::string &key, const T &payload)
+{
+    if (remote == nullptr) {
+        ZLOGE("Delay callback is null");
+        return;
+    }
+    MessageParcel request;
+    if (!request.WriteInterfaceToken(descriptor) || !ITypesUtil::Marshal(request, key, payload)) {
+        ZLOGE("status:%{public}d", E_WRITE_PARCEL_ERROR);
+        return;
+    }
+    MessageParcel reply;
+    MessageOption option(MessageOption::TF_ASYNC);
+    auto result = remote->SendRequest(static_cast<uint32_t>(code), request, reply, option);
+    if (result != 0) {
+        ZLOGE("SendRequest failed, result = %{public}d!", result);
+    }
+}
+} // namespace
 
 UdmfNotifierProxy::UdmfNotifierProxy(const sptr<IRemoteObject> &impl)
     : IRemoteProxy<IUdmfNotifier>(impl)
@@ -58,22 +56,7 @@ UdmfNotifierProxy::UdmfNotifierProxy(const sptr<IRemoteObject> &impl)
 
 void UdmfNotifierProxy::HandleDelayObserver(const std::string &key, const DataLoadInfo &dataLoadInfo)
 {
-    MessageParcel request;
-    if (!request.WriteInterfaceToken(GetDescriptor()) || !ITypesUtil::Marshal(request, key, dataLoadInfo)) {
-        ZLOGE("status:%{public}d", E_WRITE_PARCEL_ERROR);
-        return;
-    }
-    if (remote_ == nullptr) {
-        ZLOGE("Delay observer is null");
-        return;
-    }
-    MessageParcel reply;
-    MessageOption option(MessageOption::TF_ASYNC);
-    auto code = static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER);
-    auto result = remote_->SendRequest(code, request, reply, option);
-    if (result != 0) {
-        ZLOGE("SendRequest failed, result = %{public}d!", result);
-    }
+    SendNotification(remote_, GetDescriptor(), UdmfNotifierInterfaceCode::HANDLE_DELAY_OBSERVER, key, dataLoadInfo);
 }
 
 DelayDataCallbackProxy::DelayDataCallbackProxy(const sptr<IRemoteObject> &impl)
@@ -84,12 +67,7 @@ DelayDataCallbackProxy::DelayDataCallbackProxy(const sptr<IRemoteObject> &impl)
 
 void DelayDataCallbackProxy::DelayDataCallback(const std::string &key, const UnifiedData &data)
 {
-    MessageParcel reply;
-    int32_t status =
-        IPC_SEND(static_cast<uint32_t>(UdmfNotifierInterfaceCode::HANDLE_DELAY_DATA), reply, key, data);
-    if (status != E_OK) {
-        ZLOGE("status:%{public}d", status);
-    }
+    SendNotification(remote_, GetDescriptor(), UdmfNotifierInterfaceCode::HANDLE_DELAY_DATA, key, data);
 }
 } // namespace UDMF
 } // namespace OHOS

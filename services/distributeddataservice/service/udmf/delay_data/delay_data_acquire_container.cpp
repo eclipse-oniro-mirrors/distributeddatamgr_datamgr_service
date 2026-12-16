@@ -17,7 +17,8 @@
 
 #include "delay_data_acquire_container.h"
 
-#include "log_print.h"
+#include <algorithm>
+#include "error_code.h"
 #include "udmf_notifier_proxy.h"
 
 namespace OHOS {
@@ -32,27 +33,91 @@ DelayDataAcquireContainer &DelayDataAcquireContainer::GetInstance()
 bool DelayDataAcquireContainer::RegisterDelayDataCallback(
     const std::string &key, const DelayGetDataInfo &info, Request *registered)
 {
-    std::lock_guard<std::mutex> lock(delayDataMutex_);
-    auto it = delayDataCallback_.find(key);
-    if (key.empty() || (it != delayDataCallback_.end() && it->second.info.tokenId != info.tokenId)) {
-        return false;
+    return TryRegister(key, info, registered) == E_OK;
+}
+
+int32_t DelayDataAcquireContainer::TryRegister(
+    const std::string &key, const DelayGetDataInfo &info, Request *registered)
+{
+    if (key.empty()) {
+        return E_INVALID_PARAMETERS;
     }
-    Request request{ info, ++nextGeneration_ };
-    delayDataCallback_.insert_or_assign(key, request);
+    PurgeExpired();
+    auto watch = std::make_shared<DelayCallbackWatch>(info.dataCallback, [] { GetInstance().PurgeExpired(); });
+    std::shared_ptr<DelayCallbackWatch> previous;
+    std::lock_guard<std::mutex> lock(delayDataMutex_);
+    if (watch->IsDead()) {
+        return E_ERROR;
+    }
+    auto it = delayDataCallback_.find(key);
+    if (it != delayDataCallback_.end()) {
+        if (it->second.info.tokenId != info.tokenId) {
+            return E_NO_PERMISSION;
+        }
+        previous = std::move(it->second.watch);
+    } else {
+        auto count = std::count_if(delayDataCallback_.begin(), delayDataCallback_.end(),
+            [&info](const auto &entry) { return entry.second.info.tokenId == info.tokenId; });
+        if (delayDataCallback_.size() >= maxDelayEntries || static_cast<size_t>(count) >= maxEntriesPerToken) {
+            return E_ERROR;
+        }
+    }
+    Request request{ info, ++nextGeneration_, Clock::now() + deliveryLifetime };
     if (registered != nullptr) {
         *registered = request;
     }
-    return true;
+    request.watch = std::move(watch);
+    delayDataCallback_.insert_or_assign(key, std::move(request));
+    return E_OK;
+}
+
+void DelayDataAcquireContainer::PurgeExpired(Clock::time_point now)
+{
+    std::map<std::string, Request> removed;
+    {
+        std::lock_guard<std::mutex> lock(delayDataMutex_);
+        for (auto it = delayDataCallback_.begin(); it != delayDataCallback_.end();) {
+            const auto &request = it->second;
+            if (request.expires <= now || (request.watch && request.watch->IsDead())) {
+                removed.insert(delayDataCallback_.extract(it++));
+            } else {
+                ++it;
+            }
+        }
+    }
+    // Finish timed-out reads outside the mutex, just like a failed data load.
+    for (const auto &[key, request] : removed) {
+        if (request.info.dataCallback != nullptr && request.watch && !request.watch->IsDead()) {
+            DelayDataCallbackProxy(request.info.dataCallback).DelayDataCallback(key, UnifiedData());
+        }
+    }
+}
+
+void DelayDataAcquireContainer::RemoveByToken(uint32_t tokenId)
+{
+    std::vector<Request> removed;
+    std::lock_guard<std::mutex> lock(delayDataMutex_);
+    for (auto it = delayDataCallback_.begin(); it != delayDataCallback_.end();) {
+        if (it->second.info.tokenId == tokenId) {
+            removed.emplace_back(std::move(it->second));
+            it = delayDataCallback_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 sptr<IRemoteObject> DelayDataAcquireContainer::TakeDelayDataCallback(const std::string &key, const Request &expected)
 {
+    PurgeExpired();
+    std::shared_ptr<DelayCallbackWatch> watch;
     std::lock_guard<std::mutex> lock(delayDataMutex_);
     auto it = delayDataCallback_.find(key);
     if (it == delayDataCallback_.end() || expected.generation == 0 || it->second.generation != expected.generation) {
         return nullptr;
     }
     auto callback = it->second.info.dataCallback;
+    watch = std::move(it->second.watch);
     delayDataCallback_.erase(it);
     return callback;
 }
@@ -73,12 +138,13 @@ bool DelayDataAcquireContainer::HandleDelayDataCallback(const std::string &key, 
 
 bool DelayDataAcquireContainer::QueryDelayDataRequest(const std::string &key, Request &request)
 {
+    PurgeExpired();
     std::lock_guard<std::mutex> lock(delayDataMutex_);
     auto it = delayDataCallback_.find(key);
     if (it == delayDataCallback_.end()) {
         return false;
     }
-    request = it->second;
+    request = Request{ it->second.info, it->second.generation, it->second.expires };
     return true;
 }
 
@@ -94,6 +160,7 @@ bool DelayDataAcquireContainer::QueryDelayGetDataInfo(const std::string &key, De
 
 std::vector<std::string> DelayDataAcquireContainer::QueryAllDelayKeys()
 {
+    PurgeExpired();
     std::lock_guard<std::mutex> lock(delayDataMutex_);
     std::vector<std::string> keys;
     for (const auto &[key, _] : delayDataCallback_) {
@@ -107,6 +174,7 @@ std::vector<std::string> DelayDataAcquireContainer::QueryAllDelayKeys()
 
 bool DelayDataAcquireContainer::IsContainDelayData(const std::string &key)
 {
+    PurgeExpired();
     std::lock_guard<std::mutex> lock(delayDataMutex_);
     return delayDataCallback_.find(key) != delayDataCallback_.end();
 }
