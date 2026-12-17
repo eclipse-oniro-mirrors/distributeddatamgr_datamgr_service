@@ -760,6 +760,38 @@ HWTEST_F(UdmfPreProcessUtilsTest, ProcessFileAuthorization001, TestSize.Level1)
 }
 
 /**
+ * @tc.name: ProcessFileAuthorization_LegacyRemoteFileWithoutPolicy_GrantsReadOnly
+ * @tc.desc: Only remote files from legacy senders without permission fields get read access.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfPreProcessUtilsTest, ProcessFileAuthorization_LegacyRemoteFileWithoutPolicy_GrantsReadOnly,
+    TestSize.Level1)
+{
+    const std::string remoteUri = "file://distributed/test.txt";
+    auto obj = std::make_shared<Object>();
+    obj->value_[UNIFORM_DATA_TYPE] = GENERAL_FILE_URI;
+    obj->value_[ORI_URI] = "file://docs/test.txt";
+    obj->value_[REMOTE_URI] = remoteUri;
+    UnifiedData data;
+    Runtime runtime;
+    data.SetRuntime(runtime);
+    data.AddRecord(std::make_shared<UnifiedRecord>(UDType::FILE_URI, obj));
+
+    bool hasError = false;
+    std::map<std::string, unsigned int> permissions;
+    PreProcessUtils::ProcessFileAuthorization(hasError, data, true, permissions);
+    ASSERT_FALSE(hasError);
+    EXPECT_TRUE(permissions.empty());
+
+    PreProcessUtils::ProcessFileAuthorization(hasError, data, false, permissions);
+    ASSERT_FALSE(hasError);
+    auto iter = permissions.find(remoteUri);
+    ASSERT_NE(iter, permissions.end());
+    EXPECT_EQ(iter->second, AAFwk::Want::FLAG_AUTH_READ_URI_PERMISSION);
+}
+
+/**
  * @tc.name: ProcessFileAuthorization_SameUriInHtmlAndFile_MergesPermissionMasks
  * @tc.desc: The same URI in HTML and file entries should merge their permission masks
  * @tc.type: FUNC

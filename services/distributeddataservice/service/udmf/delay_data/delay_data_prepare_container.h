@@ -17,6 +17,7 @@
 #define UDMF_DELAY_DATA_PREPARE_CONTAINER_H
 
 #include "block_data.h"
+#include "delay_callback_watch.h"
 #include "error_code.h"
 #include "executor_pool.h"
 #include "udmf_notifier_proxy.h"
@@ -39,6 +40,7 @@ struct BlockDelayData {
     std::shared_ptr<BlockData<std::optional<DelayDeliveryResult>, std::chrono::milliseconds>> blockData;
     int64_t cachedBytes = 0;
     DelayDataLoadToken origin;
+    bool ready = false;
 };
 
 enum class DelayLoadStatus {
@@ -84,6 +86,7 @@ private:
     DelayDataPrepareContainer(const DelayDataPrepareContainer &obj) = delete;
     DelayDataPrepareContainer &operator=(const DelayDataPrepareContainer &obj) = delete;
 
+    void RemoveMatching(Clock::time_point now, std::optional<uint32_t> tokenId);
     void EraseBlockLocked(const std::string &key);
     bool MatchesOriginLocked(const std::string &key, const LoadToken &expected) const;
     bool BeginDataLoadLocked(
@@ -94,11 +97,15 @@ private:
         Clock::time_point expires;
         uint32_t tokenId;
         LoadToken load;
+        std::shared_ptr<DelayCallbackWatch> watch = nullptr;
         uint64_t requestId = 0;
         bool loading = false;
     };
-    static constexpr size_t MAX_DELAY_ENTRIES = 128;
-    static constexpr std::chrono::seconds DELIVERY_LIFETIME{ 30 };
+    static constexpr size_t maxDelayEntries = 128;
+    static constexpr size_t maxEntriesPerToken = 8;
+    static constexpr size_t maxConcurrentWaits = 4;
+    size_t activeWaits_ = 0;
+    static constexpr std::chrono::seconds deliveryLifetime{ 30 };
     std::map<std::string, OriginInfo> origins_;
     uint64_t nextGeneration_ = 0;
     uint64_t nextLoadId_ = 0;

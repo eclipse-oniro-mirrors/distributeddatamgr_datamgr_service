@@ -16,6 +16,7 @@
 #define LOG_TAG "SyncedDeviceContainer"
 
 #include "synced_device_container.h"
+#include <algorithm>
 #include "log_print.h"
 
 namespace OHOS {
@@ -33,16 +34,15 @@ void SyncedDeviceContainer::SaveSyncedDeviceInfo(const std::string &deviceId)
         ZLOGE("DeviceId is empty");
         return;
     }
-    std::vector<SyncedDeviceInfo> devices;
-    auto current = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(pulledDeviceMutex_);
+    auto current = std::chrono::steady_clock::now();
     pulledDeviceInfo_.erase(std::remove_if(pulledDeviceInfo_.begin(), pulledDeviceInfo_.end(),
-        [&devices, &current](SyncedDeviceInfo &info) {
-        if (info < current) {
-            return true;
-        }
-        return false;
-    }), pulledDeviceInfo_.end());
+        [&deviceId, current](const SyncedDeviceInfo &info) {
+            return info < current || info.deviceId == deviceId;
+        }), pulledDeviceInfo_.end());
+    if (pulledDeviceInfo_.size() >= maxDevices) {
+        pulledDeviceInfo_.erase(pulledDeviceInfo_.begin());
+    }
     SyncedDeviceInfo info;
     info.deviceId = deviceId;
     pulledDeviceInfo_.emplace_back(std::move(info));
@@ -51,16 +51,13 @@ void SyncedDeviceContainer::SaveSyncedDeviceInfo(const std::string &deviceId)
 std::vector<std::string> SyncedDeviceContainer::QueryDeviceInfo()
 {
     std::vector<std::string> deviceIds;
-    auto current = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(pulledDeviceMutex_);
+    auto current = std::chrono::steady_clock::now();
     pulledDeviceInfo_.erase(std::remove_if(pulledDeviceInfo_.begin(), pulledDeviceInfo_.end(),
-        [&deviceIds, &current](SyncedDeviceInfo &info) {
-        if (info < current) {
-            return true;
-        }
+        [current](const SyncedDeviceInfo &info) { return info < current; }), pulledDeviceInfo_.end());
+    for (const auto &info : pulledDeviceInfo_) {
         deviceIds.emplace_back(info.deviceId);
-        return false;
-    }), pulledDeviceInfo_.end());
+    }
     return deviceIds;
 }
 } // namespace UDMF

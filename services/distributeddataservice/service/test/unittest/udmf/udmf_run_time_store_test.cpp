@@ -679,6 +679,38 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummaryMiss001, TestSize.Level1)
 }
 
 /**
+ * @tc.name: GetSummary_LegacyDragWithoutSummary_AggregatesEntries
+ * @tc.desc: Rebuild sizes by type when a legacy sender only supplied records.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfRunTimeStoreTest, GetSummary_LegacyDragWithoutSummary_AggregatesEntries, TestSize.Level1)
+{
+    RuntimeStore store(STORE_ID);
+    ASSERT_TRUE(store.Init());
+    UnifiedKey key(STORE_ID, BUNDLE_NAME, PreProcessUtils::GenerateId());
+    Runtime runtime { .key = key };
+    UnifiedData data;
+    data.SetRuntime(runtime);
+    auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, "abc");
+    record->AddEntry("general.html", "<p/>");
+    data.SetRecords({ record, std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, "de") });
+    PreProcessUtils::SetRecordUid(data);
+
+    Summary stored;
+    ASSERT_EQ(store.Put(data, stored), E_OK);
+    ASSERT_EQ(store.Delete(key.GetKeyCommonPrefix() + "#summary"), E_OK);
+
+    Summary summary;
+    EXPECT_EQ(store.GetSummary(key, summary), E_OK);
+    EXPECT_EQ(summary.summary.size(), 2U);
+    EXPECT_EQ(summary.summary["general.plain-text"], 5);
+    EXPECT_EQ(summary.summary["general.html"], 4);
+    EXPECT_EQ(summary.totalSize, 9);
+    EXPECT_EQ(store.Delete(key.GetKeyCommonPrefix()), E_OK);
+}
+
+/**
  * @tc.name: GetSummaryMissTempUData001
  * @tc.desc: GetSummary reconstructs filenameExtensions from temp data details when summary entry is missing
  * @tc.type: FUNC

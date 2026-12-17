@@ -15,6 +15,8 @@
 
 #define LOG_TAG "DelayDataPrepareContainer"
 #include "delay_data_prepare_container.h"
+#include <algorithm>
+#include "delay_data_acquire_container.h"
 #include "log_print.h"
 
 namespace OHOS {
@@ -56,6 +58,10 @@ DelayLoadStatus DelayDataPrepareContainer::GetOrCreateDelivery(
     if (it != blockDelayDataCache_.end() && it->second.tokenId != query.tokenId) {
         return DelayLoadStatus::NO_PERMISSION;
     }
+    // Count callers, including concurrent reads sharing the same delivery.
+    if (activeWaits_ >= maxConcurrentWaits) {
+        return DelayLoadStatus::WAITING;
+    }
     if (it == blockDelayDataCache_.end()) {
         auto block =
             std::make_shared<BlockData<std::optional<DelayDeliveryResult>, std::chrono::milliseconds>>(WAIT_TIME);
@@ -66,6 +72,7 @@ DelayLoadStatus DelayDataPrepareContainer::GetOrCreateDelivery(
         it = blockDelayDataCache_.emplace(query.key, std::move(pending)).first;
     }
     delivery = it->second;
+    ++activeWaits_;
     return DelayLoadStatus::WAITING;
 }
 
@@ -79,7 +86,7 @@ DelayLoadStatus DelayDataPrepareContainer::HandleDelayLoad(
     sptr<IUdmfNotifier> callback;
     BlockDelayData current;
     auto status = GetOrCreateDelivery(query, current, callback);
-    if (status != DelayLoadStatus::WAITING) {
+    if (status != DelayLoadStatus::WAITING || !current.blockData) {
         return status;
     }
     if (delivery != nullptr) {
@@ -88,22 +95,45 @@ DelayLoadStatus DelayDataPrepareContainer::HandleDelayLoad(
     if (callback != nullptr) {
         callback->HandleDelayObserver(query.key, DataLoadInfo());
     }
-    return current.blockData ? ReadDelayDelivery(current.blockData->GetValue(), unifiedData)
-                             : DelayLoadStatus::LOAD_ERROR;
+    auto result = current.blockData->GetValue();
+    {
+        std::lock_guard<std::mutex> lock(dataLoadMutex_);
+        --activeWaits_;
+    }
+    return ReadDelayDelivery(result, unifiedData);
 }
 
 bool DelayDataPrepareContainer::RegisterDataLoadCallback(
     const std::string &key, sptr<IUdmfNotifier> callback, uint32_t sourceTokenId, LoadToken *registered)
 {
-    PurgeExpired();
-    std::lock_guard<std::mutex> lock(dataLoadMutex_);
-    if (key.empty() || callback == nullptr || (origins_.count(key) == 0 && origins_.size() >= MAX_DELAY_ENTRIES)) {
+    if (key.empty() || callback == nullptr) {
         return false;
+    }
+    PurgeExpired();
+    auto watch = std::make_shared<DelayCallbackWatch>(callback->AsObject(), [] { GetInstance().PurgeExpired(); });
+    std::shared_ptr<DelayCallbackWatch> previous;
+    std::lock_guard<std::mutex> lock(dataLoadMutex_);
+    if (watch->IsDead()) {
+        return false;
+    }
+    auto origin = origins_.find(key);
+    if (origin == origins_.end() && origins_.size() >= maxDelayEntries) {
+        return false;
+    }
+    if (origin == origins_.end() || origin->second.tokenId != sourceTokenId) {
+        size_t count = static_cast<size_t>(std::count_if(origins_.begin(), origins_.end(),
+            [sourceTokenId](const auto &entry) { return entry.second.tokenId == sourceTokenId; }));
+        if (count >= maxEntriesPerToken) {
+            return false;
+        }
+    }
+    if (origin != origins_.end()) {
+        previous = std::move(origin->second.watch);
     }
     EraseBlockLocked(key);
     dataLoadCallback_.insert_or_assign(key, callback);
     LoadToken token{ ++nextGeneration_, 0 };
-    origins_.insert_or_assign(key, OriginInfo{ Clock::now() + DELIVERY_LIFETIME, sourceTokenId, token });
+    origins_.insert_or_assign(key, OriginInfo{ Clock::now() + deliveryLifetime, sourceTokenId, token, watch });
     if (registered != nullptr) {
         *registered = token;
     }
@@ -131,13 +161,14 @@ bool DelayDataPrepareContainer::QueryDataLoadToken(const std::string &key, LoadT
 
 bool DelayDataPrepareContainer::CompleteDataLoad(const std::string &key, const LoadToken &expected)
 {
+    decltype(origins_)::node_type previous;
     std::lock_guard<std::mutex> lock(dataLoadMutex_);
     if (!MatchesOriginLocked(key, expected)) {
         return false;
     }
     EraseBlockLocked(key);
     dataLoadCallback_.erase(key);
-    origins_.erase(key);
+    previous = origins_.extract(key);
     return true;
 }
 
@@ -238,6 +269,7 @@ void DelayDataPrepareContainer::EraseBlockLocked(const std::string &key)
 bool DelayDataPrepareContainer::CompleteDelayLoad(
     const std::string &key, uint32_t tokenId, const BlockDelayData *expected)
 {
+    decltype(origins_)::node_type previous;
     std::lock_guard<std::mutex> lock(dataLoadMutex_);
     auto it = blockDelayDataCache_.find(key);
     if (it == blockDelayDataCache_.end() || it->second.tokenId != tokenId ||
@@ -248,7 +280,7 @@ bool DelayDataPrepareContainer::CompleteDelayLoad(
     EraseBlockLocked(key);
     if (MatchesOriginLocked(key, origin)) {
         dataLoadCallback_.erase(key);
-        origins_.erase(key);
+        previous = origins_.extract(key);
     }
     return true;
 }
@@ -283,45 +315,50 @@ bool DelayDataPrepareContainer::StoreDelivery(
     cachedBytes_ -= it->second.cachedBytes;
     it->second.cachedBytes = fits ? bytes : 0;
     cachedBytes_ += it->second.cachedBytes;
+    it->second.ready = true;
     expected.blockData->SetValue(fits ? std::move(result) : DelayDeliveryResult{ UnifiedData(), E_ERROR, false });
     return fits;
 }
 
 void DelayDataPrepareContainer::Remove(const std::string &key)
 {
+    decltype(origins_)::node_type previous;
     std::lock_guard<std::mutex> lock(dataLoadMutex_);
     EraseBlockLocked(key);
     dataLoadCallback_.erase(key);
-    origins_.erase(key);
+    previous = origins_.extract(key);
 }
 
 void DelayDataPrepareContainer::RemoveByToken(uint32_t tokenId)
 {
-    std::lock_guard<std::mutex> lock(dataLoadMutex_);
-    for (auto it = origins_.begin(); it != origins_.end();) {
-        auto block = blockDelayDataCache_.find(it->first);
-        if (it->second.tokenId == tokenId ||
-            (block != blockDelayDataCache_.end() && block->second.tokenId == tokenId)) {
-            EraseBlockLocked(it->first);
-            dataLoadCallback_.erase(it->first);
-            it = origins_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    RemoveMatching(Clock::time_point::min(), tokenId);
 }
 
 void DelayDataPrepareContainer::PurgeExpired(Clock::time_point now)
 {
+    RemoveMatching(now, std::nullopt);
+}
+
+void DelayDataPrepareContainer::RemoveMatching(Clock::time_point now, std::optional<uint32_t> tokenId)
+{
+    std::vector<std::shared_ptr<DelayCallbackWatch>> removed;
     std::lock_guard<std::mutex> lock(dataLoadMutex_);
     for (auto it = origins_.begin(); it != origins_.end();) {
-        if (it->second.expires <= now) {
-            EraseBlockLocked(it->first);
-            dataLoadCallback_.erase(it->first);
-            it = origins_.erase(it);
-        } else {
+        auto block = blockDelayDataCache_.find(it->first);
+        auto &origin = it->second;
+        bool matches = tokenId && (origin.tokenId == *tokenId ||
+            (block != blockDelayDataCache_.end() && block->second.tokenId == *tokenId));
+        if (!matches && origin.expires > now && (!origin.watch || !origin.watch->IsDead())) {
             ++it;
+            continue;
         }
+        if (block != blockDelayDataCache_.end() && !block->second.ready && block->second.blockData) {
+            block->second.blockData->SetValue(DelayDeliveryResult{ UnifiedData(), E_ERROR, false });
+        }
+        removed.emplace_back(std::move(origin.watch));
+        EraseBlockLocked(it->first);
+        dataLoadCallback_.erase(it->first);
+        it = origins_.erase(it);
     }
 }
 
@@ -337,9 +374,10 @@ void DelayDataPrepareContainer::BindExecutor(const std::shared_ptr<ExecutorPool>
         }
         previousTask = purgeTask_;
         executors_ = executors;
-        purgeTask_ =
-            executors ? executors->Schedule([] { GetInstance().PurgeExpired(); }, DELIVERY_LIFETIME, DELIVERY_LIFETIME)
-                      : ExecutorPool::INVALID_TASK_ID;
+        purgeTask_ = executors ? executors->Schedule([] {
+            GetInstance().PurgeExpired();
+            DelayDataAcquireContainer::GetInstance().PurgeExpired();
+        }, deliveryLifetime, deliveryLifetime) : ExecutorPool::INVALID_TASK_ID;
     }
     if (previous) {
         previous->Remove(previousTask);

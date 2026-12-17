@@ -1935,9 +1935,10 @@ int32_t UdmfServiceImpl::GetDataIfAvailable(const std::string &key, const DataLo
     delayGetDataInfo.tokenId = tokenId;
     DelayDataAcquireContainer::Request registered;
     auto &acquire = DelayDataAcquireContainer::GetInstance();
-    if (!acquire.RegisterDelayDataCallback(key, delayGetDataInfo, &registered)) {
+    auto registration = acquire.TryRegister(key, delayGetDataInfo, &registered);
+    if (registration != E_OK) {
         ZLOGE("Delayed receiver registration rejected");
-        return E_NO_PERMISSION;
+        return registration;
     }
     if (!DelayDataPrepareContainer::GetInstance().ExecDataLoadCallback(key, dataLoadInfo, registered.generation)) {
         std::string localDeviceId = PreProcessUtils::GetLocalDeviceId();
@@ -2125,6 +2126,7 @@ int32_t UdmfServiceImpl::UdmfStatic::OnAppUninstall(
 {
     (void)appIdentifier;
     DelayDataPrepareContainer::GetInstance().RemoveByToken(static_cast<uint32_t>(tokenId));
+    DelayDataAcquireContainer::GetInstance().RemoveByToken(static_cast<uint32_t>(tokenId));
     LifeCycleManager::GetInstance().OnAppUninstall(static_cast<uint32_t>(tokenId));
     return E_OK;
 }

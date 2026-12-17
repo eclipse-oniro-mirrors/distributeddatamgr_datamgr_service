@@ -18,12 +18,18 @@
 #include <climits>
 #include <map>
 #include <memory>
+#include <string>
 
 #include "message_parcel.h"
 #include "virtual_entry.h"
 #include "visibility.h"
 
 namespace OHOS {
+namespace UDMF {
+struct DataLoadInfo;
+class UnifiedData;
+} // namespace UDMF
+
 namespace ITypesUtil {
     // Keep virtual-tree decoding real while other IPC paths use this test mock.
     template<typename T>
@@ -36,6 +42,16 @@ namespace ITypesUtil {
     bool API_EXPORT Unmarshalling(UDMF::VirtualEntry &output, MessageParcel &parcel);
     template<typename T, typename... Types>
     static bool Marshal(MessageParcel &parcel, const T &first, const Types &...others);
+    inline thread_local bool delayObserverMarshalResult = false;
+    inline bool Marshal(MessageParcel &, const std::string &, const UDMF::DataLoadInfo &)
+    {
+        return delayObserverMarshalResult;
+    }
+    inline thread_local bool delayDataMarshalResult = false;
+    inline bool Marshal(MessageParcel &, const std::string &, const UDMF::UnifiedData &)
+    {
+        return delayDataMarshalResult;
+    }
     template<typename T, typename... Types>
     static bool Unmarshal(MessageParcel &parcel, T &first, Types &...others);
 } // namespace ITypesUtil

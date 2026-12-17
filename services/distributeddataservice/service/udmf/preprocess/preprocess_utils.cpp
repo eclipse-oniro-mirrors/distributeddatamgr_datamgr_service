@@ -678,6 +678,11 @@ void PreProcessUtils::ProcessFileEntryAuthorization(const std::shared_ptr<Unifie
             return false;
         }
         uint32_t permissionMask = PermissionPolicyUtils::ToPermissionMask(obj, permissionPolicyMode);
+        // Legacy senders checked read access but did not store URI permissions.
+        if (permissionMask == 0 && !isLocal && permissionPolicyMode == PERMISSION_POLICY_MODE_LEGACY &&
+            obj->value_.count(PERMISSION_POLICY) == 0 && obj->value_.count(URI_PERMISSION_MASK) == 0) {
+            permissionMask = UriPermissionUtil::READ_FLAG;
+        }
         if (permissionMask == 0) {
             return false;
         }

@@ -16,9 +16,10 @@
 #ifndef UDMF_SYNCED_DEVICE_CONTAINER_H
 #define UDMF_SYNCED_DEVICE_CONTAINER_H
 
-#include <map>
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace OHOS {
 namespace UDMF {
@@ -45,6 +46,7 @@ private:
         }
     };
 
+    static constexpr size_t maxDevices = 128;
     std::mutex pulledDeviceMutex_;
     std::vector<SyncedDeviceInfo> pulledDeviceInfo_ {};
 };
