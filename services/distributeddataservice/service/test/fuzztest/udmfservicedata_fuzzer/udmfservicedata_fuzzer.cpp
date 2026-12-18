@@ -130,10 +130,6 @@ std::shared_ptr<UdmfServiceImpl> InitializeEnvironment()
     DistributedData::Bootstrap::GetInstance().LoadComponents();
     DistributedData::Bootstrap::GetInstance().LoadDirectory();
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
-    auto executors = std::make_shared<OHOS::ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executors);
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     return udmfServiceImpl;
@@ -186,11 +182,8 @@ void GetSummaryFuzz(FuzzedDataProvider &provider)
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executor);
     udmfServiceImpl->OnBind(
         { "UdmfServiceDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     QueryOption query = GenerateFuzzQueryOption(provider);
     MessageParcel request;

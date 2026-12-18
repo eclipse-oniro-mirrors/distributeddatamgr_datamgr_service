@@ -26,16 +26,11 @@
 #include "token_setproc.h"
 #include "udmf_service_impl.h"
 #include "udmf_types_util.h"
-#include "bootstrap.h"
-#include "observer_factory.h"
-#include "drag_observer.h"
 #include "data_handler.h"
 #include "delay_data_acquire_container.h"
 #include "device_manager_adapter.h"
-#include "kvstore_meta_manager.h"
 #include "lifecycle_manager.h"
 #include "log_print.h"
-#include "nativetoken_kit.h"
 #include "udmf_notifier_proxy.h"
 #include "udmf_service_impl.h"
 #include "unified_data_helper.h"
@@ -56,95 +51,10 @@ static constexpr int INSTINDEX = 0;
 static constexpr const char *BUNDLENAME = "com.test.demo";
 static constexpr const char *SCHEME_SEPARATOR = "udmf://drag/com.example.app/sajhjh";
 
-static void GrantPermissionNative()
-{
-    const char *perms[3] = {
-        "ohos.permission.DISTRIBUTED_DATASYNC",
-        "ohos.permission.ACCESS_SERVICE_DM",
-        "ohos.permission.MONITOR_DEVICE_NETWORK_STATE" // perms[2] is a permission parameter
-    };
-    TokenInfoParams infoInstance = {
-        .dcapsNum = 0,
-        .permsNum = 3,
-        .aclsNum = 0,
-        .dcaps = nullptr,
-        .perms = perms,
-        .acls = nullptr,
-        .processName = "distributed_data_test",
-        .aplStr = "system_basic",
-    };
-    uint64_t tokenId = GetAccessTokenId(&infoInstance);
-    SetSelfTokenID(tokenId);
-    AccessTokenKit::ReloadNativeTokenInfo();
-}
+static std::shared_ptr<UdmfServiceImpl> g_udmfServiceImpl = nullptr;
 
 static void SetUpTestCase(void) {}
 static void TearDownTestCase(void) {}
-static void DeleteTestHapToken();
-void SetUp() {}
-void TearDown()
-{
-    DeleteTestHapToken();
-}
-
-void AllocTestHapToken()
-{
-    HapInfoParams info = {
-        .userID = USERID,
-        .bundleName = BUNDLENAME,
-        .instIndex = INSTINDEX,
-        .appIDDesc = "ohos.test.demo1"
-    };
-
-    HapPolicyParams policy = {
-        .apl = APL_NORMAL,
-        .domain = "test.domain",
-        .permList = {
-            {
-                .permissionName = "ohos.permission.test",
-                .bundleName = BUNDLENAME,
-                .grantMode = 1,
-                .availableLevel = APL_NORMAL,
-                .label = "label",
-                .labelId = 1,
-                .description = "test1",
-                .descriptionId = 1
-            }
-        },
-        .permStateList = {
-            {
-                .permissionName = "ohos.permission.test",
-                .isGeneral = true,
-                .resDeviceID = { "local" },
-                .grantStatus = { PermissionState::PERMISSION_GRANTED },
-                .grantFlags = { 1 }
-            }
-        }
-    };
-    auto tokenID = AccessTokenKit::AllocHapToken(info, policy);
-    SetSelfTokenID(tokenID.tokenIDEx);
-}
-
-std::shared_ptr<UdmfServiceImpl> InitializeEnvironment()
-{
-    GrantPermissionNative();
-    DistributedData::Bootstrap::GetInstance().LoadComponents();
-    DistributedData::Bootstrap::GetInstance().LoadDirectory();
-    DistributedData::Bootstrap::GetInstance().LoadCheckers();
-    auto executors = std::make_shared<OHOS::ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executors);
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
-    AllocTestHapToken();
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
-    return udmfServiceImpl;
-}
-
-void DeleteTestHapToken()
-{
-    auto tokenId = AccessTokenKit::GetHapTokenID(USERID, BUNDLENAME, INSTINDEX);
-    AccessTokenKit::DeleteToken(tokenId);
-}
 
 QueryOption GenerateFuzzQueryOption(FuzzedDataProvider &provider)
 {
@@ -163,18 +73,6 @@ QueryOption GenerateFuzzQueryOption(FuzzedDataProvider &provider)
 
 void SetDelayInfoFuzz(FuzzedDataProvider &provider)
 {
-    GrantPermissionNative();
-    DistributedData::Bootstrap::GetInstance().LoadComponents();
-    DistributedData::Bootstrap::GetInstance().LoadDirectory();
-    DistributedData::Bootstrap::GetInstance().LoadCheckers();
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
-    std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executor);
-    udmfServiceImpl->OnBind(
-        { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
-    AllocTestHapToken();
     MessageParcel requestUpdate;
     requestUpdate.WriteInterfaceToken(INTERFACE_TOKEN);
     DataLoadInfo dataLoadInfo;
@@ -185,11 +83,12 @@ void SetDelayInfoFuzz(FuzzedDataProvider &provider)
     sptr<IRemoteObject> iUdmfNotifier = nullptr;
     ITypesUtil::Marshal(requestUpdate, iUdmfNotifier);
     MessageParcel replyUpdate;
-    udmfServiceImpl->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_INFO),
+    std::shared_ptr<UdmfServiceStub> udmfServiceStub = g_udmfServiceImpl;
+    if (udmfServiceStub == nullptr) {
+        return;
+    }
+    udmfServiceStub->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_INFO),
         requestUpdate, replyUpdate);
-    udmfServiceImpl->OnBind(
-        { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
-    executor = nullptr;
 }
 
 void SetDelayInfoImplFuzz(FuzzedDataProvider &provider)
@@ -200,17 +99,15 @@ void SetDelayInfoImplFuzz(FuzzedDataProvider &provider)
     dataLoadInfo.sequenceKey = provider.ConsumeRandomLengthString();
     std::string key = provider.ConsumeRandomLengthString();
     sptr<IRemoteObject> iUdmfNotifier = nullptr;
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->SetDelayInfo(dataLoadInfo, iUdmfNotifier, key);
 }
 
 void PushDelayDataFuzz(FuzzedDataProvider &provider)
 {
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
-    std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    udmfServiceImpl->OnBind(
-        { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-
     MessageParcel requestUpdate;
     requestUpdate.WriteInterfaceToken(INTERFACE_TOKEN);
     std::string key = SCHEME_SEPARATOR;
@@ -227,11 +124,12 @@ void PushDelayDataFuzz(FuzzedDataProvider &provider)
     ITypesUtil::Marshal(requestUpdate, data, summary);
 
     MessageParcel replyUpdate;
-    udmfServiceImpl->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_DATA),
+    std::shared_ptr<UdmfServiceStub> udmfServiceStub = g_udmfServiceImpl;
+    if (udmfServiceStub == nullptr) {
+        return;
+    }
+    udmfServiceStub->OnRemoteRequest(static_cast<uint32_t>(UdmfServiceInterfaceCode::SET_DELAY_DATA),
         requestUpdate, replyUpdate);
-    udmfServiceImpl->OnBind(
-        { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), nullptr });
-    executor = nullptr;
 }
 
 void PushDelayDataImplFuzz(FuzzedDataProvider &provider)
@@ -242,7 +140,10 @@ void PushDelayDataImplFuzz(FuzzedDataProvider &provider)
     obj->value_[FILE_URI_PARAM] = provider.ConsumeRandomLengthString();
     obj->value_[FILE_TYPE] = provider.ConsumeRandomLengthString();
     std::string key = SCHEME_SEPARATOR;
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     Summary summary;
     udmfServiceImpl->PushDelayData(key, data, summary);
 }
@@ -261,7 +162,10 @@ void GetDataIfAvailableFuzz(FuzzedDataProvider &provider)
     obj->value_[FILE_TYPE] = provider.ConsumeRandomLengthString();
     std::shared_ptr<UnifiedData> unifiedData = std::make_shared<UnifiedData>();
     unifiedData->AddRecord(std::make_shared<UnifiedRecord>(FILE_URI, obj));
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->GetDataIfAvailable(key, dataLoadInfo, iUdmfNotifier, unifiedData);
 }
 
@@ -279,7 +183,10 @@ void FillDelayUnifiedDataFuzz(FuzzedDataProvider &provider)
     obj->value_[FILE_URI_PARAM] = provider.ConsumeRandomLengthString();
     obj->value_[FILE_TYPE] = provider.ConsumeRandomLengthString();
     data.AddRecord(std::make_shared<UnifiedRecord>(FILE_URI, obj));
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->FillDelayUnifiedData(udKey, data);
 }
 
@@ -295,7 +202,10 @@ void UpdateDelayDataFuzz(FuzzedDataProvider &provider)
     Summary summary;
     UnifiedDataHelper::GetSummary(data, summary);
     data.runtime_ = std::make_shared<Runtime>();
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = InitializeEnvironment();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->UpdateDelayData(key, data, summary);
     udmfServiceImpl->GetDevicesForDelayData();
 }
@@ -307,14 +217,20 @@ void PushDelayDataToRemoteFuzz(FuzzedDataProvider &provider)
     for (size_t i = 0; i < devices.size(); ++i) {
         devices[i] = provider.ConsumeRandomLengthString();
     }
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = InitializeEnvironment();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->PushDelayDataToRemote(query, devices);
 }
 
 void HandleRemoteDelayDataFuzz(FuzzedDataProvider &provider)
 {
     std::string key = provider.ConsumeRandomLengthString();
-    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = g_udmfServiceImpl;
+    if (udmfServiceImpl == nullptr) {
+        return;
+    }
     udmfServiceImpl->HandleRemoteDelayData(key);
 }
 }
@@ -325,6 +241,11 @@ extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
     OHOS::Security::AccessToken::AccessTokenID tokenId =
         OHOS::Security::AccessToken::AccessTokenKit::GetHapTokenID(OHOS::USERID, OHOS::BUNDLENAME, OHOS::INSTINDEX);
     SetSelfTokenID(tokenId);
+    OHOS::g_udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
+    std::shared_ptr<OHOS::ExecutorPool> executor = std::make_shared<OHOS::ExecutorPool>(OHOS::NUM_MAX, OHOS::NUM_MIN);
+    OHOS::g_udmfServiceImpl->OnBind(
+        { "UdmfServiceDelayDataFuzzTest", static_cast<uint32_t>(OHOS::IPCSkeleton::GetSelfTokenID()),
+        std::move(executor) });
     return 0;
 }
 

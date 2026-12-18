@@ -13,31 +13,31 @@
  * limitations under the License.
  */
 
+#include "udmfservicevirtualentry_fuzzer.h"
+
 #include <fuzzer/FuzzedDataProvider.h>
 
-#include "udmfservicevirtualentry_fuzzer.h"
 #include "accesstoken_kit.h"
-#include "distributeddata_udmf_ipc_interface_code.h"
-#include "ipc_object_stub.h"
-#include "itypes_util.h"
-#include "ipc_skeleton.h"
-#include "message_parcel.h"
-#include "securec.h"
-#include "token_setproc.h"
-#include "udmf_service_impl.h"
-#include "udmf_types_util.h"
 #include "bootstrap.h"
-#include "observer_factory.h"
-#include "drag_observer.h"
 #include "data_handler.h"
 #include "delay_data_acquire_container.h"
 #include "device_manager_adapter.h"
+#include "distributeddata_udmf_ipc_interface_code.h"
+#include "drag_observer.h"
+#include "ipc_object_stub.h"
+#include "ipc_skeleton.h"
+#include "itypes_util.h"
 #include "kvstore_meta_manager.h"
 #include "lifecycle_manager.h"
 #include "log_print.h"
+#include "message_parcel.h"
 #include "nativetoken_kit.h"
+#include "observer_factory.h"
+#include "securec.h"
+#include "token_setproc.h"
 #include "udmf_notifier_proxy.h"
 #include "udmf_service_impl.h"
+#include "udmf_types_util.h"
 #include "unified_data_helper.h"
 #include "virtual_entry.h"
 
@@ -133,10 +133,6 @@ std::shared_ptr<UdmfServiceImpl> InitializeEnvironment()
     DistributedData::Bootstrap::GetInstance().LoadComponents();
     DistributedData::Bootstrap::GetInstance().LoadDirectory();
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
-    auto executors = std::make_shared<OHOS::ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executors);
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     return udmfServiceImpl;

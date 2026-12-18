@@ -169,10 +169,6 @@ void StoreSyncFuzz(FuzzedDataProvider &provider)
     DistributedData::Bootstrap::GetInstance().LoadComponents();
     DistributedData::Bootstrap::GetInstance().LoadDirectory();
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
-    auto executors = std::make_shared<OHOS::ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executors);
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     std::vector<uint8_t> groupId(ID_LEN, '0');

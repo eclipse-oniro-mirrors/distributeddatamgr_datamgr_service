@@ -198,11 +198,8 @@ void UpdateDataFuzz(FuzzedDataProvider &provider)
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executor);
     udmfServiceImpl->OnBind({ "UdmfServiceDataManagerFuzzTest",
         static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     std::vector<uint8_t> groupId(ID_LEN, '0');
     for (size_t i = 0; i < groupId.size(); ++i) {

@@ -152,11 +152,8 @@ void AddPrivilegeDataFuzz(FuzzedDataProvider &provider)
     DistributedData::Bootstrap::GetInstance().LoadCheckers();
     std::shared_ptr<UdmfServiceImpl> udmfServiceImpl = std::make_shared<UdmfServiceImpl>();
     std::shared_ptr<ExecutorPool> executor = std::make_shared<ExecutorPool>(NUM_MAX, NUM_MIN);
-    DistributedKv::KvStoreMetaManager::GetInstance().BindExecutor(executor);
     udmfServiceImpl->OnBind(
         { "UdmfServicePrivilegeFuzzTest", static_cast<uint32_t>(IPCSkeleton::GetSelfTokenID()), std::move(executor) });
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaParameter();
-    DistributedKv::KvStoreMetaManager::GetInstance().InitMetaListener();
     AllocTestHapToken();
     QueryOption query = GenerateFuzzQueryOption(provider);
 
