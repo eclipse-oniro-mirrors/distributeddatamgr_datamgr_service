@@ -796,6 +796,11 @@ HWTEST_F(DataFabricAddressServiceStubTest, ReferenceLocationInfo_Unmarshal_Point
     ReferenceLocationInfo info;
     EXPECT_FALSE(info.Unmarshal(data));
 
+    MessageParcel negativeData;
+    negativeData.WriteInt32(static_cast<int32_t>(ActionType::SUBSCRIPTION));
+    negativeData.WriteInt32(-1);
+    EXPECT_FALSE(info.Unmarshal(negativeData));
+
     MessageParcel emptyData;
     EXPECT_FALSE(info.Unmarshal(emptyData));
 }

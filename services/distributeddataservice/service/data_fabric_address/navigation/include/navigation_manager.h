@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 #include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
@@ -36,6 +37,12 @@ public:
         const NativePreferences::LocationPoint &homePoint, const NativePreferences::LocationPoint &companyPoint,
         const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
     int32_t UnsubscribeNavigationManager(uint64_t generation);
+    // Releases the collections of the stale entries removed from the cache. The teardown is skipped when
+    // the manager is subscribed by an owner whose generation is not in the removed set.
+    int32_t UnsubscribeStaleCollections(const std::vector<uint64_t>& generations);
+    // Retries a teardown whose cache entry was already removed. It only releases residual dependencies when
+    // the manager is not subscribed, and never tears down an active subscription.
+    int32_t RetryUnsubscribeNavigationManager();
     // The location client recovers itself, this only reports the active subscription for DFX.
     bool OnLocatorRemoved();
     // Geofence has no auto-restart, it is loaded back by the data fabric service; only reports the
@@ -53,6 +60,10 @@ private:
 
     NavigationManager() = default;
     ~NavigationManager() = default;
+    enum class UnsubscribeMode {
+        OWNER,
+        RETRY,
+    };
     int32_t DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
         const NativePreferences::LocationPoint &companyPoint,
         const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
@@ -62,6 +73,8 @@ private:
     void WaitForStableState(std::unique_lock<std::mutex> &lock);
     // Called without mutex_ held, after the dependencies of a transition have been handled.
     void FinishStateChange(State state);
+    int32_t DoUnsubscribe(const std::vector<uint64_t>& generations, UnsubscribeMode mode);
+    int32_t TearDownDependencies(bool wasSubscribed);
 
     std::mutex mutex_;
     std::condition_variable stateCond_;

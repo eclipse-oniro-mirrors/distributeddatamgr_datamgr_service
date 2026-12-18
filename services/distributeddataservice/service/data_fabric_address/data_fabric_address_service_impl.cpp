@@ -41,7 +41,7 @@ constexpr int32_t GEOFENCE_LOAD_SA_TIMEOUT_MS { 3000 };
 
 __attribute__((used)) DataFabricAddressServiceImpl::Factory DataFabricAddressServiceImpl::factory_;
 DataFabricAddressServiceImpl::BindInfo DataFabricAddressServiceImpl::binderInfo_;
-thread_local bool DataFabricAddressServiceImpl::tRegisteringDeathRecipient = false;
+thread_local const IRemoteObject *DataFabricAddressServiceImpl::DeathRecipientGuard::tOperatingObject = nullptr;
 
 DataFabricAddressServiceImpl::Factory::Factory()
 {
@@ -161,16 +161,16 @@ int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& i
         // released because it subscribes the geofence and locator services synchronously, and the
         // event reporting is also done outside so that a slow event write never blocks the cache.
         std::lock_guard<std::mutex> lock(subscribersMutex_);
-        prepared = PrepareSubscription(inputParams, callback);
+        prepared = PrepareSubscription(inputParams);
+    }
+    ExecutePendingRemovals(prepared.pendingRemovals);
+    if (prepared.status == RUN_OK) {
+        CommitSubscription(inputParams, callback, prepared);
     }
     if (prepared.status != RUN_OK) {
-        if (prepared.cleanupGeneration != 0) {
+        if (!prepared.cleanupGenerations.empty()) {
             // The stale subscription was dropped and this request does not replace it, release the collection.
-            int32_t cleanupStatus = NavigationManager::GetInstance().UnsubscribeNavigationManager(
-                prepared.cleanupGeneration);
-            if (cleanupStatus != RUN_OK) {
-                ZLOGW("Release the collection of the dropped subscription failed, ret:%{public}d", cleanupStatus);
-            }
+            ReleaseStaleCollections(prepared.cleanupGenerations);
         }
         RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE",
             prepared.errorCode);
@@ -180,16 +180,43 @@ int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& i
     ActionType actionType = inputParams.locationInfo.actionType;
     int32_t status = NavigationManager::GetInstance().SubscribeNavigationManager(
         actionType, prepared.homePoint, prepared.companyPoint, prepared.callback, prepared.generation);
+    FinishSubscribe(inputParams, prepared, status);
+    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE,
+        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
+    return status;
+}
+
+void DataFabricAddressServiceImpl::CommitSubscription(const DataFabricAddressParams& inputParams,
+    const sptr<IDataFabricAddressCallback>& callback, PreparedSubscription& prepared)
+{
+    uint64_t generation = 0;
+    if (!AddCallback(inputParams, callback, generation)) {
+        prepared.status = INTERNAL_EXCEPTION;
+        prepared.errorCode = ADD_CALLBACK_FAILED;
+        return;
+    }
+    prepared.generation = generation;
+    prepared.callback = callback;
+    // A different callback of the same caller takes over the cached subscription, see AddCallback.
+    prepared.replaced = prepared.hasCachedParams &&
+        prepared.previousCallback.GetRefPtr() != callback.GetRefPtr();
+}
+
+void DataFabricAddressServiceImpl::FinishSubscribe(const DataFabricAddressParams& inputParams,
+    const PreparedSubscription& prepared, int32_t status)
+{
     if (status != RUN_OK) {
         bool restored = false;
+        PendingRemovals pendingRemovals;
         {
             std::lock_guard<std::mutex> lock(subscribersMutex_);
             if (prepared.replaced) {
-                restored = RestoreReplacedCallback(inputParams, prepared);
+                restored = RestoreReplacedCallback(inputParams, prepared, pendingRemovals);
             } else if (!prepared.hasCachedParams) {
-                RollbackCachedSubscription(inputParams);
+                RollbackCachedSubscription(inputParams, pendingRemovals);
             }
         }
+        ExecutePendingRemovals(pendingRemovals);
         if (restored) {
             // The failed takeover already stopped the collection, re-subscribe the restored owner. The
             // manager call runs without the cache lock but still under the call mutex.
@@ -200,23 +227,27 @@ int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& i
                 ZLOGW("Restore the collection of the previous owner failed, ret:%{public}d", restoreStatus);
             }
         }
+        if (!prepared.cleanupGenerations.empty()) {
+            // The failed subscription rolled back its cache entry, the stale entry dropped before it has no owner.
+            ReleaseStaleCollections(prepared.cleanupGenerations);
+        }
     } else if (prepared.replaced) {
-        // The replacement is committed, release the previous owner's recipient kept for a failed restore.
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        RemoveReplacedRecipient(prepared);
+        PendingRemovals pendingRemovals;
+        {
+            std::lock_guard<std::mutex> lock(subscribersMutex_);
+            RemoveReplacedRecipient(prepared, pendingRemovals);
+        }
+        ExecutePendingRemovals(pendingRemovals);
     }
-    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE,
-        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
-    return status;
 }
 
 DataFabricAddressServiceImpl::PreparedSubscription DataFabricAddressServiceImpl::PrepareSubscription(
-    const DataFabricAddressParams& inputParams, const sptr<IDataFabricAddressCallback>& callback)
+    const DataFabricAddressParams& inputParams)
 {
     PreparedSubscription prepared;
     // A lost death notice leaves a stale entry occupying the slot. Clean it before the request checks so
     // they observe the live state; a rejected request then releases the collection.
-    prepared.cleanupGeneration = RemoveDeadSubscriptions();
+    prepared.cleanupGenerations = RemoveDeadSubscriptions(prepared.pendingRemovals);
     prepared.status = CheckSubscribeRequest(inputParams, prepared);
     if (prepared.status != RUN_OK) {
         return prepared;
@@ -243,17 +274,6 @@ DataFabricAddressServiceImpl::PreparedSubscription DataFabricAddressServiceImpl:
         prepared.previousGeneration = cachedIter->second.generation;
         prepared.previousToken = cachedIter->second.callerFullTokenId;
     }
-    uint64_t generation = 0;
-    if (!AddCallback(inputParams, callback, generation)) {
-        prepared.status = INTERNAL_EXCEPTION;
-        prepared.errorCode = ADD_CALLBACK_FAILED;
-        return prepared;
-    }
-    prepared.generation = generation;
-    prepared.callback = callback;
-    // A different callback of the same caller takes over the cached subscription, see AddCallback.
-    prepared.replaced = prepared.hasCachedParams &&
-        prepared.previousCallback.GetRefPtr() != callback.GetRefPtr();
     return prepared;
 }
 
@@ -283,10 +303,28 @@ int32_t DataFabricAddressServiceImpl::CheckSubscribeRequest(
     return RUN_OK;
 }
 
-// Called with subscribersMutex_ held, it drops the cache entries whose callback is dead.
-uint64_t DataFabricAddressServiceImpl::RemoveDeadSubscriptions()
+// Called with subscribersMutex_ held, it returns a fresh non-zero generation.
+uint64_t DataFabricAddressServiceImpl::NextGeneration()
 {
-    uint64_t lastRemovedGeneration = 0;
+    uint64_t generation = nextGeneration_++;
+    if (generation == 0) {
+        generation = nextGeneration_++;
+    }
+    return generation;
+}
+
+void DataFabricAddressServiceImpl::ReleaseStaleCollections(const std::vector<uint64_t>& generations)
+{
+    int32_t cleanupStatus = NavigationManager::GetInstance().UnsubscribeStaleCollections(generations);
+    if (cleanupStatus != RUN_OK) {
+        ZLOGW("Release the collection of the dropped subscription failed, ret:%{public}d", cleanupStatus);
+    }
+}
+
+// Called with subscribersMutex_ held, it drops the cache entries whose callback is dead.
+std::vector<uint64_t> DataFabricAddressServiceImpl::RemoveDeadSubscriptions(PendingRemovals& pendingRemovals)
+{
+    std::vector<uint64_t> removedGenerations;
     for (auto iter = subscribeCacheMap_.begin(); iter != subscribeCacheMap_.end();) {
         auto &cacheData = iter->second;
         sptr<IRemoteObject> deadObject { nullptr };
@@ -296,23 +334,23 @@ uint64_t DataFabricAddressServiceImpl::RemoveDeadSubscriptions()
         if (deadObject != nullptr && deadObject->IsObjectDead()) {
             ZLOGW("The cached callback is dead, clean the stale subscription entry.");
             sptr<IRemoteObject::DeathRecipient> deadRecipient = cacheData.cbDeathRecipient;
-            if (cacheData.generation > lastRemovedGeneration) {
-                lastRemovedGeneration = cacheData.generation;
-            }
+            uint64_t deadGeneration = cacheData.generation;
             iter = subscribeCacheMap_.erase(iter);
+            removedGenerations.push_back(deadGeneration);
             if (deadRecipient != nullptr) {
-                deadObject->RemoveDeathRecipient(deadRecipient);
+                pendingRemovals.emplace_back(deadObject, deadRecipient);
             }
             continue;
         }
         ++iter;
     }
-    // Only returned when no live subscription remains: the highest removed generation is the one the
-    // manager may still hold.
-    return subscribeCacheMap_.empty() ? lastRemovedGeneration : 0;
+    // The collectors support a single callback slot, so the cache is expected to hold one entry. Only
+    // when no live subscription remains are the removed generations returned for the manager cleanup.
+    return subscribeCacheMap_.empty() ? removedGenerations : std::vector<uint64_t>();
 }
 
-void DataFabricAddressServiceImpl::RollbackCachedSubscription(const DataFabricAddressParams& inputParams)
+void DataFabricAddressServiceImpl::RollbackCachedSubscription(const DataFabricAddressParams& inputParams,
+    PendingRemovals& pendingRemovals)
 {
     const auto iter = subscribeCacheMap_.find(inputParams);
     if (iter == subscribeCacheMap_.end()) {
@@ -325,13 +363,13 @@ void DataFabricAddressServiceImpl::RollbackCachedSubscription(const DataFabricAd
     sptr<IRemoteObject::DeathRecipient> deathRecipient = iter->second.cbDeathRecipient;
     subscribeCacheMap_.erase(iter);
     if (object != nullptr && deathRecipient != nullptr) {
-        object->RemoveDeathRecipient(deathRecipient);
+        pendingRemovals.emplace_back(object, deathRecipient);
     }
     ZLOGW("Roll back the cached subscription of the failed subscribe.");
 }
 
 bool DataFabricAddressServiceImpl::RestoreReplacedCallback(const DataFabricAddressParams& inputParams,
-    const PreparedSubscription& prepared)
+    const PreparedSubscription& prepared, PendingRemovals& pendingRemovals)
 {
     const auto iter = subscribeCacheMap_.find(inputParams);
     if (iter == subscribeCacheMap_.end()) {
@@ -343,7 +381,7 @@ bool DataFabricAddressServiceImpl::RestoreReplacedCallback(const DataFabricAddre
     }
     if (object != nullptr && iter->second.cbDeathRecipient != nullptr) {
         // Drop the recipient of the failed replacement, the previous recipient was never removed.
-        object->RemoveDeathRecipient(iter->second.cbDeathRecipient);
+        pendingRemovals.emplace_back(object, iter->second.cbDeathRecipient);
     }
     sptr<IRemoteObject> previousObject { nullptr };
     if (prepared.previousCallback != nullptr) {
@@ -364,7 +402,8 @@ bool DataFabricAddressServiceImpl::RestoreReplacedCallback(const DataFabricAddre
     return true;
 }
 
-void DataFabricAddressServiceImpl::RemoveReplacedRecipient(const PreparedSubscription& prepared)
+void DataFabricAddressServiceImpl::RemoveReplacedRecipient(const PreparedSubscription& prepared,
+    PendingRemovals& pendingRemovals)
 {
     sptr<IRemoteObject> previousObject { nullptr };
     if (prepared.previousCallback != nullptr) {
@@ -373,7 +412,7 @@ void DataFabricAddressServiceImpl::RemoveReplacedRecipient(const PreparedSubscri
     if (previousObject == nullptr || prepared.previousRecipient == nullptr) {
         return;
     }
-    previousObject->RemoveDeathRecipient(prepared.previousRecipient);
+    pendingRemovals.emplace_back(previousObject, prepared.previousRecipient);
     ZLOGI("Release the death recipient of the replaced subscription owner.");
 }
 
@@ -386,24 +425,25 @@ bool DataFabricAddressServiceImpl::AddCallback(const DataFabricAddressParams& in
         generation = 0;
         return true;
     }
-    const auto cachedIter = subscribeCacheMap_.find(inputParams);
-    if (cachedIter == subscribeCacheMap_.end()) {
-        return AddNewSubscription(inputParams, callback, generation);
+    SubscriptionAction action = SubscriptionAction::TAKE_OVER;
+    {
+        std::lock_guard<std::mutex> lock(subscribersMutex_);
+        const auto cachedIter = subscribeCacheMap_.find(inputParams);
+        if (cachedIter == subscribeCacheMap_.end()) {
+            action = SubscriptionAction::ADD;
+        } else if (cachedIter->second.callback.GetRefPtr() == callback.GetRefPtr()) {
+            ZLOGI("The same callback repeats the subscription, keep the cached entry.");
+            // Reuse the cached generation, otherwise the manager would treat the repeat as a new owner and
+            // refuse the cached subscription teardown.
+            generation = cachedIter->second.generation;
+            return true;
+        }
     }
-    if (cachedIter->second.callback.GetRefPtr() == callback.GetRefPtr()) {
-        ZLOGI("The same callback repeats the subscription, keep the cached entry.");
-        // Reuse the cached generation, otherwise the manager would treat the repeat as a new owner and
-        // refuse the cached subscription teardown.
-        generation = cachedIter->second.generation;
-        return true;
-    }
-    // A different callback of the same caller takes over: the latest registration wins, otherwise the
-    // new callback would never receive an event.
-    return TakeOverCachedSubscription(callback, cachedIter->second, generation);
+    return RegisterAndCommitCallback(inputParams, callback, action, generation);
 }
 
-bool DataFabricAddressServiceImpl::AddNewSubscription(const DataFabricAddressParams& inputParams,
-    sptr<IDataFabricAddressCallback> callback, uint64_t& generation)
+bool DataFabricAddressServiceImpl::RegisterAndCommitCallback(const DataFabricAddressParams& inputParams,
+    const sptr<IDataFabricAddressCallback>& callback, SubscriptionAction action, uint64_t& generation)
 {
     auto object = callback->AsObject();
     if (object == nullptr) {
@@ -415,18 +455,39 @@ bool DataFabricAddressServiceImpl::AddNewSubscription(const DataFabricAddressPar
         ZLOGE("The callback remote is already dead.");
         return false;
     }
-    sptr<DeathRecipientListener> cbDeathRecipient { nullptr };
-    if (!CreateAndRegisterDeathRecipient(object, cbDeathRecipient)) {
+    sptr<DeathRecipientListener> recipient { nullptr };
+    if (!CreateAndRegisterDeathRecipient(object, recipient)) {
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(subscribersMutex_);
+        if (action == SubscriptionAction::ADD) {
+            if (AddNewSubscription(inputParams, callback, recipient, generation)) {
+                return true;
+            }
+        } else {
+            const auto cachedIter = subscribeCacheMap_.find(inputParams);
+            if (cachedIter != subscribeCacheMap_.end()) {
+                TakeOverCachedSubscription(callback, recipient, cachedIter->second, generation);
+                return true;
+            }
+        }
+    }
+    // The cache changed while the death recipient was registered, the recipient must not leak.
+    UnregisterDeathRecipient(object, recipient);
+    ZLOGE("Failed to cache the subscription.");
+    return false;
+}
+
+bool DataFabricAddressServiceImpl::AddNewSubscription(const DataFabricAddressParams& inputParams,
+    sptr<IDataFabricAddressCallback> callback, const sptr<DeathRecipientListener>& recipient,
+    uint64_t& generation)
+{
     const uint64_t callerToken = IPCSkeleton::GetCallingFullTokenID();
     // The fresh generation lets the manager refuse the teardown of a replaced entry.
-    const uint64_t newGeneration = nextGeneration_++;
-    const bool cached = subscribeCacheMap_.emplace(inputParams, SubscribeCacheData{cbDeathRecipient, callback,
-        callerToken, newGeneration}).second;
-    if (!cached) {
-        // The entry appeared after the check above, the registered death recipient must not leak.
-        object->RemoveDeathRecipient(cbDeathRecipient);
+    const uint64_t newGeneration = NextGeneration();
+    if (!subscribeCacheMap_.emplace(inputParams, SubscribeCacheData{recipient, callback,
+        callerToken, newGeneration}).second) {
         ZLOGE("Failed to cache the subscription.");
         return false;
     }
@@ -437,35 +498,26 @@ bool DataFabricAddressServiceImpl::AddNewSubscription(const DataFabricAddressPar
     return true;
 }
 
-bool DataFabricAddressServiceImpl::TakeOverCachedSubscription(sptr<IDataFabricAddressCallback> callback,
-    SubscribeCacheData& cacheData, uint64_t& generation)
+void DataFabricAddressServiceImpl::TakeOverCachedSubscription(sptr<IDataFabricAddressCallback> callback,
+    const sptr<DeathRecipientListener>& recipient, SubscribeCacheData& cacheData, uint64_t& generation)
 {
-    auto object = callback->AsObject();
-    if (object == nullptr) {
-        ZLOGE("The callback remote is null.");
-        return false;
-    }
-    if (object->IsObjectDead()) {
-        ZLOGE("The callback remote is already dead.");
-        return false;
-    }
     // The new recipient is registered on the new callback's remote, the previous recipient stays on the
     // previous remote until commit. Production callbacks are distinct proxies, so they never share a
     // remote; a shared remote would require the proxy to support multiple recipients.
-    sptr<DeathRecipientListener> newRecipient { nullptr };
-    if (!CreateAndRegisterDeathRecipient(object, newRecipient)) {
-        return false;
-    }
-    // Keep the previous recipient until the replacement commits: a failed manager call restores the
-    // owner without re-registering it, a committed replacement releases it in Subscribe.
     cacheData.callback = callback;
-    cacheData.cbDeathRecipient = newRecipient;
+    cacheData.cbDeathRecipient = recipient;
     cacheData.callerFullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    cacheData.generation = nextGeneration_++;
+    cacheData.generation = NextGeneration();
     generation = cacheData.generation;
     lastSubscribedToken_ = cacheData.callerFullTokenId;
     ZLOGI("The cached subscription is taken over by the latest callback.");
-    return true;
+}
+
+void DataFabricAddressServiceImpl::ExecutePendingRemovals(const PendingRemovals& pendingRemovals)
+{
+    for (const auto &removal : pendingRemovals) {
+        UnregisterDeathRecipient(removal.first, removal.second);
+    }
 }
 
 bool DataFabricAddressServiceImpl::CreateAndRegisterDeathRecipient(const sptr<IRemoteObject>& object,
@@ -478,21 +530,32 @@ bool DataFabricAddressServiceImpl::CreateAndRegisterDeathRecipient(const sptr<IR
     }
     // A synchronous obituary may be delivered when the remote died in the check-register window. The entry
     // is not cached yet, OnRemoteDied ignores it; the liveness re-check below decides whether to commit.
-    tRegisteringDeathRecipient = true;
-    const bool registered = object->AddDeathRecipient(recipient);
-    tRegisteringDeathRecipient = false;
-    if (!registered) {
+    if (!RegisterDeathRecipient(object, recipient)) {
         // Failed registration means OnRemoteDied never runs, committing the cache would leave the slot occupied.
         ZLOGE("Failed to register the death recipient, the callback remote is dead.");
         return false;
     }
     // The remote may die between the alive check and the registration, do not cache an entry no notice can clean.
     if (object->IsObjectDead()) {
-        object->RemoveDeathRecipient(recipient);
+        UnregisterDeathRecipient(object, recipient);
         ZLOGE("The callback remote died before the subscription was committed.");
         return false;
     }
     return true;
+}
+
+bool DataFabricAddressServiceImpl::RegisterDeathRecipient(const sptr<IRemoteObject>& object,
+    const sptr<IRemoteObject::DeathRecipient>& recipient)
+{
+    DeathRecipientGuard guard(object.GetRefPtr());
+    return object->AddDeathRecipient(recipient);
+}
+
+void DataFabricAddressServiceImpl::UnregisterDeathRecipient(const sptr<IRemoteObject>& object,
+    const sptr<IRemoteObject::DeathRecipient>& recipient)
+{
+    DeathRecipientGuard guard(object.GetRefPtr());
+    object->RemoveDeathRecipient(recipient);
 }
 
 bool DataFabricAddressServiceImpl::IsSubscriptionOccupied(const DataFabricAddressParams& inputParams) const
@@ -531,6 +594,7 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
     int32_t result = RUN_OK;
     int32_t errorCode = INTERNAL_EXCEPTION;
     bool removed = false;
+    UnsubscribeMode mode = UnsubscribeMode::NORMAL;
     uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(subscribersMutex_);
@@ -538,7 +602,7 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
             // The locator is not required to tear the subscription down.
             ZLOGW("Unsubscribe before the locator is inited, tear the subscription down anyway.");
         }
-        result = RemoveCallback(inputParams, callbackObject, deathRecipient, removed, generation);
+        result = RemoveCallback(inputParams, callbackObject, deathRecipient, removed, generation, mode);
         if (result != RUN_OK) {
             errorCode = REMOVE_CALLBACK_FAILED;
         }
@@ -555,10 +619,15 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
         return RUN_OK;
     }
 
-    if (callbackObject != nullptr && deathRecipient != nullptr) {
-        callbackObject->RemoveDeathRecipient(deathRecipient);
+    if (callbackObject != nullptr) {
+        UnregisterDeathRecipient(callbackObject, deathRecipient);
     }
-    int32_t status = NavigationManager::GetInstance().UnsubscribeNavigationManager(generation);
+    int32_t status = RUN_OK;
+    if (mode == UnsubscribeMode::RETRY) {
+        status = NavigationManager::GetInstance().RetryUnsubscribeNavigationManager();
+    } else {
+        status = NavigationManager::GetInstance().UnsubscribeNavigationManager(generation);
+    }
     RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE,
         status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
     return status;
@@ -566,16 +635,18 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
 
 int32_t DataFabricAddressServiceImpl::RemoveCallback(const DataFabricAddressParams& inputParams,
     sptr<IRemoteObject>& callbackObject, sptr<IRemoteObject::DeathRecipient>& deathRecipient, bool& removed,
-    uint64_t& generation)
+    uint64_t& generation, UnsubscribeMode& mode)
 {
     ZLOGI("Service RemoveCallback enter.");
     removed = false;
+    mode = UnsubscribeMode::NORMAL;
     generation = 0;
     const auto iter = subscribeCacheMap_.find(inputParams);
     if (iter == subscribeCacheMap_.end()) {
         // The first unsubscribe removed the entry before the tear down, only the last owner may retry.
         removed = IPCSkeleton::GetCallingFullTokenID() == lastSubscribedToken_;
         if (removed) {
+            mode = UnsubscribeMode::RETRY;
             ZLOGW("The params are not cached, only the owner retries the tear down.");
         } else {
             ZLOGW("The inputParams not exist in the subscribeCacheMap_, treat as already unsubscribed.");
@@ -703,19 +774,19 @@ int32_t DataFabricAddressServiceImpl::IsSupportedCommuteDistance(const NativePre
 void DataFabricAddressServiceImpl::DeathRecipientListener::OnRemoteDied(const wptr<IRemoteObject> &remote)
 {
     ZLOGI("Recv death notice.");
-    if (DataFabricAddressServiceImpl::tRegisteringDeathRecipient) {
-        // A synchronous obituary of the registration in progress, the cache entry is not created yet.
-        ZLOGW("The callback remote died during the registration, skip the cleanup.");
+    sptr<IRemoteObject> client = remote.promote();
+    if (client == nullptr) {
+        ZLOGW("The remote promote is null.");
+        return;
+    }
+    if (DataFabricAddressServiceImpl::DeathRecipientGuard::IsOperatingOn(client.GetRefPtr())) {
+        // A synchronous death notice of the registration or removal in progress, the caller owns the state.
+        ZLOGW("The callback remote died during the death recipient operation, skip the cleanup.");
         return;
     }
     auto service = service_.lock();
     if (service == nullptr) {
         ZLOGW("The service has been destroyed.");
-        return;
-    }
-    sptr<IRemoteObject> client = remote.promote();
-    if (client == nullptr) {
-        ZLOGW("The remote promote is null.");
         return;
     }
     // Serialize with Subscribe/Unsubscribe so the death cleanup cannot interleave with a transition.
@@ -728,7 +799,7 @@ void DataFabricAddressServiceImpl::DeathRecipientListener::OnRemoteDied(const wp
         needTeardown = service->RemoveDeadSubscriberEntries(client, toRemove, removedGeneration);
     }
     for (auto &deathRecipient : toRemove) {
-        client->RemoveDeathRecipient(deathRecipient);
+        service->UnregisterDeathRecipient(client, deathRecipient);
     }
     if (!needTeardown) {
         return;

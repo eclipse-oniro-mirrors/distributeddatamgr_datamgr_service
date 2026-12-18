@@ -15,6 +15,8 @@
 
 #include "navigation_manager.h"
 
+#include <algorithm>
+
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_event_dfx.h"
 #include "log_print.h"
@@ -55,16 +57,34 @@ int32_t NavigationManager::SubscribeNavigationManager(const NativePreferences::A
 
 int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
 {
-    ZLOGI("UnsubscribeNavigationManager enter.");
+    return DoUnsubscribe(std::vector<uint64_t> { generation }, UnsubscribeMode::OWNER);
+}
+
+int32_t NavigationManager::UnsubscribeStaleCollections(const std::vector<uint64_t>& generations)
+{
+    return DoUnsubscribe(generations, UnsubscribeMode::OWNER);
+}
+
+int32_t NavigationManager::RetryUnsubscribeNavigationManager()
+{
+    return DoUnsubscribe({}, UnsubscribeMode::RETRY);
+}
+
+int32_t NavigationManager::DoUnsubscribe(const std::vector<uint64_t>& generations, UnsubscribeMode mode)
+{
+    ZLOGI("UnsubscribeNavigationManager enter, mode:%{public}d", static_cast<int32_t>(mode));
     bool wasSubscribed = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
         WaitForStableState(lock);
         // A stale teardown must not clear the state of a replacement subscription. The check only protects
         // a subscribed manager; when it is not subscribed the teardown must still release the dependencies.
-        if (state_ == State::SUBSCRIBED && generation != activeGeneration_) {
-            ZLOGI("The subscription has been replaced, skip the stale teardown.");
-            return NativePreferences::RUN_OK;
+        if (state_ == State::SUBSCRIBED) {
+            const auto active = std::find(generations.begin(), generations.end(), activeGeneration_);
+            if (mode == UnsubscribeMode::RETRY || active == generations.end()) {
+                ZLOGI("The subscription has been replaced, skip the stale teardown.");
+                return NativePreferences::RUN_OK;
+            }
         }
         // The dependencies are always torn down, even when the manager is not subscribed. A partial failure
         // leaves the state NOT_SUBSCRIBED but may leave one dependency subscribed, retrying releases it.
@@ -74,7 +94,11 @@ int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
         }
         state_ = State::UNSUBSCRIBING;
     }
+    return TearDownDependencies(wasSubscribed);
+}
 
+int32_t NavigationManager::TearDownDependencies(bool wasSubscribed)
+{
     // The UNSUBSCRIBING state keeps the other actions out while the dependencies are torn down.
     int32_t passiveRet = NavigationPassiveLocationHandler::GetInstance().UnsubscribePassiveLocation();
     if (passiveRet != NativePreferences::RUN_OK) {

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "data_fabric_address_callback.h"
@@ -41,6 +42,38 @@ public:
     int32_t Unsubscribe(const DataFabricAddressParams& inputParams) override;
     int32_t OnBind(const BindInfo &bindInfo) override;
 private:
+    using PendingRemovals =
+        std::vector<std::pair<sptr<IRemoteObject>, sptr<IRemoteObject::DeathRecipient>>>;
+    enum class SubscriptionAction {
+        ADD,
+        TAKE_OVER,
+    };
+    enum class UnsubscribeMode {
+        NORMAL,
+        RETRY,
+    };
+    // Tracks the remote object whose death recipient is being registered or removed on this thread, so a
+    // synchronous death notice delivered by that call does not reenter the call mutexes held by the caller.
+    class DeathRecipientGuard {
+    public:
+        explicit DeathRecipientGuard(const IRemoteObject *object) : previous_(tOperatingObject)
+        {
+            tOperatingObject = object;
+        }
+        ~DeathRecipientGuard()
+        {
+            tOperatingObject = previous_;
+        }
+        DeathRecipientGuard(const DeathRecipientGuard &) = delete;
+        DeathRecipientGuard &operator=(const DeathRecipientGuard &) = delete;
+        static bool IsOperatingOn(const IRemoteObject *object)
+        {
+            return tOperatingObject == object;
+        }
+    private:
+        const IRemoteObject *previous_;
+        static thread_local const IRemoteObject *tOperatingObject;
+    };
     class DeathRecipientListener : public IRemoteObject::DeathRecipient {
     public:
         explicit DeathRecipientListener(
@@ -50,9 +83,6 @@ private:
     private:
         std::weak_ptr<DataFabricAddressServiceImpl> service_;
     };
-    // Set while the current thread is inside AddDeathRecipient. A synchronous death notice raised from the
-    // registration must not take the call mutexes held by the registration path.
-    static thread_local bool tRegisteringDeathRecipient;
     struct SubscribeCacheData {
         sptr<IRemoteObject::DeathRecipient> cbDeathRecipient { nullptr };
         sptr<IDataFabricAddressCallback> callback { nullptr };
@@ -64,9 +94,10 @@ private:
         int32_t errorCode { NativePreferences::INTERNAL_EXCEPTION };
         bool hasCachedParams { false };
         uint64_t generation { 0 };
-        // Generation of the stale entries dropped before the request checks, non-zero only when no live
-        // subscription remains. A rejected request releases the collection with it.
-        uint64_t cleanupGeneration { 0 };
+        // Generations of the stale entries dropped before the request checks, non-empty only when no live
+        // subscription remains. A failed request releases the collection with it.
+        std::vector<uint64_t> cleanupGenerations;
+        PendingRemovals pendingRemovals;
         NativePreferences::LocationPoint homePoint;
         NativePreferences::LocationPoint companyPoint;
         sptr<IDataFabricAddressCallback> callback { nullptr };
@@ -105,38 +136,53 @@ private:
         NativePreferences::LocationPoint& companyPoint);
     bool AddCallback(const DataFabricAddressParams& inputParams, sptr<IDataFabricAddressCallback> callback,
         uint64_t& generation);
-    // Called with subscribersMutex_ held, it caches a new subscription and its death recipient.
+    bool RegisterAndCommitCallback(const DataFabricAddressParams& inputParams,
+        const sptr<IDataFabricAddressCallback>& callback, SubscriptionAction action, uint64_t& generation);
+    void CommitSubscription(const DataFabricAddressParams& inputParams,
+        const sptr<IDataFabricAddressCallback>& callback, PreparedSubscription& prepared);
+    void FinishSubscribe(const DataFabricAddressParams& inputParams, const PreparedSubscription& prepared,
+        int32_t status);
+    // Called with subscribersMutex_ held, it caches a new subscription with the pre-registered recipient.
     bool AddNewSubscription(const DataFabricAddressParams& inputParams,
-        sptr<IDataFabricAddressCallback> callback, uint64_t& generation);
-    // Called with subscribersMutex_ held, it replaces the cached owner with the latest callback.
-    bool TakeOverCachedSubscription(sptr<IDataFabricAddressCallback> callback, SubscribeCacheData& cacheData,
+        sptr<IDataFabricAddressCallback> callback, const sptr<DeathRecipientListener>& recipient,
         uint64_t& generation);
-    // Called with subscribersMutex_ held, it registers the death recipient and re-checks the remote liveness.
+    // Called with subscribersMutex_ held, it replaces the cached owner with the pre-registered recipient.
+    void TakeOverCachedSubscription(sptr<IDataFabricAddressCallback> callback,
+        const sptr<DeathRecipientListener>& recipient, SubscribeCacheData& cacheData, uint64_t& generation);
+    // It registers the death recipient and re-checks the remote liveness, called without subscribersMutex_.
     bool CreateAndRegisterDeathRecipient(const sptr<IRemoteObject>& object,
         sptr<DeathRecipientListener>& recipient);
+    bool RegisterDeathRecipient(const sptr<IRemoteObject>& object,
+        const sptr<IRemoteObject::DeathRecipient>& recipient);
+    void UnregisterDeathRecipient(const sptr<IRemoteObject>& object,
+        const sptr<IRemoteObject::DeathRecipient>& recipient);
+    void ExecutePendingRemovals(const PendingRemovals& pendingRemovals);
+    // Called with subscribersMutex_ held, it returns a fresh non-zero generation.
+    uint64_t NextGeneration();
+    void ReleaseStaleCollections(const std::vector<uint64_t>& generations);
     // Called with subscribersMutex_ held, it only prepares the subscription cache and never calls the
     // navigation manager.
-    PreparedSubscription PrepareSubscription(const DataFabricAddressParams& inputParams,
-        const sptr<IDataFabricAddressCallback>& callback);
+    PreparedSubscription PrepareSubscription(const DataFabricAddressParams& inputParams);
     // Called with subscribersMutex_ held, it validates the request and fills the error code on failure.
     int32_t CheckSubscribeRequest(const DataFabricAddressParams& inputParams, PreparedSubscription& prepared);
-    // Called with subscribersMutex_ held, it drops dead entries and returns the highest removed generation
-    // when no live subscription remains, otherwise 0.
-    uint64_t RemoveDeadSubscriptions();
+    // Called with subscribersMutex_ held, it drops dead entries and returns their generations when no live
+    // subscription remains, otherwise an empty list. The recipients to remove are appended to the caller.
+    std::vector<uint64_t> RemoveDeadSubscriptions(PendingRemovals& pendingRemovals);
     // Called with subscribersMutex_ held, it drops the entries of the dead remote and reports whether the
     // collection lost its only subscriber.
     bool RemoveDeadSubscriberEntries(const sptr<IRemoteObject>& client,
         std::vector<sptr<IRemoteObject::DeathRecipient>>& toRemove, uint64_t& removedGeneration);
     bool IsSubscriptionOccupied(const DataFabricAddressParams& inputParams) const;
-    void RollbackCachedSubscription(const DataFabricAddressParams& inputParams);
+    void RollbackCachedSubscription(const DataFabricAddressParams& inputParams, PendingRemovals& pendingRemovals);
     // Called with subscribersMutex_ held, it restores the owner replaced by a failed repeated subscription.
     // Returns false when the previous owner died in the replacement window and the entry was dropped.
     bool RestoreReplacedCallback(const DataFabricAddressParams& inputParams,
-        const PreparedSubscription& prepared);
-    // Called with subscribersMutex_ held, it releases the replaced owner's recipient once committed.
-    void RemoveReplacedRecipient(const PreparedSubscription& prepared);
+        const PreparedSubscription& prepared, PendingRemovals& pendingRemovals);
+    // Called with subscribersMutex_ held, it collects the replaced owner's recipient once committed.
+    void RemoveReplacedRecipient(const PreparedSubscription& prepared, PendingRemovals& pendingRemovals);
     int32_t RemoveCallback(const DataFabricAddressParams& inputParams, sptr<IRemoteObject>& callbackObject,
-        sptr<IRemoteObject::DeathRecipient>& deathRecipient, bool& removed, uint64_t& generation);
+        sptr<IRemoteObject::DeathRecipient>& deathRecipient, bool& removed, uint64_t& generation,
+        UnsubscribeMode& mode);
     int32_t ObtainWgs84ReferencePoints(const ReferenceLocationInfo &referenceInfo,
         NativePreferences::LocationPoint& homePoint, NativePreferences::LocationPoint& companyPoint);
     int32_t IsSupportedCommuteDistance(const NativePreferences::LocationPoint& homePoint,
@@ -144,7 +190,9 @@ private:
 
     std::mutex subscribersMutex_;
     // Serializes the subscription state transitions: the manager call runs outside subscribersMutex_, so a
-    // concurrent call must not act on an entry which this call is about to roll back or remove.
+    // concurrent call must not act on an entry which this call is about to roll back or remove. It is held
+    // across the synchronous manager call, so a slow dependency also delays other transitions and death
+    // cleanup.
     std::mutex subscribeCallMutex_;
     std::map<DataFabricAddressParams, SubscribeCacheData> subscribeCacheMap_;
     // The caller token of the last cached subscription. An unsubscription which misses the cache may only

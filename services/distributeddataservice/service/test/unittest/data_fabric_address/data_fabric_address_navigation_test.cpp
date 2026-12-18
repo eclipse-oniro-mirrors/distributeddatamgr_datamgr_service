@@ -431,9 +431,9 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
 
     DataFabricAddressTest::SetPassiveLocationUnsubscribeResult(RUN_OK);
-    // The dependencies are retried even though the manager is no longer subscribed. The retry carries no
-    // generation because the service cache entry was already removed by the first unsubscribe.
-    EXPECT_EQ(manager.UnsubscribeNavigationManager(0), RUN_OK);
+    // The dependencies are retried even though the manager is no longer subscribed. The service cache
+    // entry was already removed by the first unsubscribe, so the retry is explicit.
+    EXPECT_EQ(manager.RetryUnsubscribeNavigationManager(), RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 2);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 2);
@@ -885,6 +885,74 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeNavigationManager_St
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(manager.activeGeneration_, 2u);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+}
+
+/**
+ * @tc.name: RetryUnsubscribeNavigationManager_Subscribed_SkipsTeardown
+ * @tc.desc: Test an explicit retry of a removed cache entry never tears down an active subscription.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, RetryUnsubscribeNavigationManager_Subscribed_SkipsTeardown,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.activeGeneration_ = TEST_GENERATION;
+
+    int32_t result = manager.RetryUnsubscribeNavigationManager();
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(manager.activeGeneration_, TEST_GENERATION);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+}
+
+/**
+ * @tc.name: UnsubscribeStaleCollections_ActiveGenerationInSet_TearsDown
+ * @tc.desc: Test the stale cleanup tears the collection down when the active generation is one of the
+ *           removed generations, even if it is not the highest one.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeStaleCollections_ActiveGenerationInSet_TearsDown,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.activeGeneration_ = 1;
+
+    int32_t result = manager.UnsubscribeStaleCollections({ 2, 1 });
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
+    EXPECT_EQ(manager.activeGeneration_, 0u);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
+}
+
+/**
+ * @tc.name: UnsubscribeStaleCollections_ActiveGenerationNotInSet_SkipsTeardown
+ * @tc.desc: Test the stale cleanup skips the teardown when the manager is subscribed by a generation
+ *           outside the removed set.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeStaleCollections_ActiveGenerationNotInSet_SkipsTeardown,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.activeGeneration_ = 1;
+
+    int32_t result = manager.UnsubscribeStaleCollections({ 2, 3 });
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(manager.activeGeneration_, 1u);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
 }

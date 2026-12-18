@@ -28,6 +28,8 @@ int32_t g_unsubscribeResult = 0;
 int32_t g_unsubscribeManagerCount = 0;
 uint64_t g_lastSubscribeGeneration = 0;
 uint64_t g_lastUnsubscribeGeneration = 0;
+std::vector<uint64_t> g_lastUnsubscribeGenerations;
+bool g_lastUnsubscribeRetry = false;
 OHOS::sptr<OHOS::NativePreferences::IDataFabricAddressCallback> g_lastSubscribeCallback;
 
 std::vector<int32_t> g_subscribeActions;
@@ -60,13 +62,40 @@ int32_t NavigationManager::SubscribeNavigationManager(const ActionType& actionTy
     return g_subscribeResult;
 }
 
-int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
+namespace {
+void RecordUnsubscribe(const std::vector<uint64_t>& generations, uint64_t lastGeneration, bool retry)
 {
-    g_lastUnsubscribeGeneration = generation;
+    g_lastUnsubscribeGenerations = generations;
+    g_lastUnsubscribeGeneration = lastGeneration;
+    g_lastUnsubscribeRetry = retry;
     if (g_unsubscribeActionHook != nullptr) {
         g_unsubscribeActionHook();
     }
     g_unsubscribeManagerCount++;
+}
+} // namespace
+
+int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t generation)
+{
+    RecordUnsubscribe(std::vector<uint64_t> { generation }, generation, false);
+    return g_unsubscribeResult;
+}
+
+int32_t NavigationManager::UnsubscribeStaleCollections(const std::vector<uint64_t>& generations)
+{
+    uint64_t highestGeneration = 0;
+    for (uint64_t generation : generations) {
+        if (generation > highestGeneration) {
+            highestGeneration = generation;
+        }
+    }
+    RecordUnsubscribe(generations, highestGeneration, false);
+    return g_unsubscribeResult;
+}
+
+int32_t NavigationManager::RetryUnsubscribeNavigationManager()
+{
+    RecordUnsubscribe({}, 0, true);
     return g_unsubscribeResult;
 }
 
@@ -102,6 +131,8 @@ void ResetNavigationManagerMock()
     g_unsubscribeManagerCount = 0;
     g_lastSubscribeGeneration = 0;
     g_lastUnsubscribeGeneration = 0;
+    g_lastUnsubscribeGenerations.clear();
+    g_lastUnsubscribeRetry = false;
     g_lastSubscribeCallback = nullptr;
     g_subscribeActions.clear();
     g_subscribeActionHook = nullptr;
@@ -151,6 +182,16 @@ int32_t GetUnsubscribeManagerCallCount()
 uint64_t GetLastUnsubscribeGeneration()
 {
     return g_lastUnsubscribeGeneration;
+}
+
+std::vector<uint64_t> GetLastUnsubscribeGenerations()
+{
+    return g_lastUnsubscribeGenerations;
+}
+
+bool GetLastUnsubscribeRetry()
+{
+    return g_lastUnsubscribeRetry;
 }
 
 uint64_t GetLastSubscribeGeneration()

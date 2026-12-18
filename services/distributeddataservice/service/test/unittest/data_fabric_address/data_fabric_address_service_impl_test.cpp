@@ -13,8 +13,10 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <new>
 #include <thread>
 
@@ -212,6 +214,115 @@ public:
     sptr<SynchronousObituaryRemote> remote_ = new SynchronousObituaryRemote();
 };
 
+// An IRemoteObject which delivers the death notice synchronously from RemoveDeathRecipient, simulating
+// an IPC implementation which notifies from inside the removal call.
+class SynchronousRemoveObituaryRemote : public IRemoteObject {
+public:
+    SynchronousRemoveObituaryRemote() : IRemoteObject(u"SynchronousRemoveObituaryRemote") {}
+    ~SynchronousRemoveObituaryRemote() override = default;
+    int32_t GetObjectRefCount() override
+    {
+        return 0;
+    }
+    int SendRequest(uint32_t, MessageParcel &, MessageParcel &, MessageOption &) override
+    {
+        return 0;
+    }
+    bool AddDeathRecipient(const sptr<DeathRecipient> &recipient) override
+    {
+        recipient_ = recipient;
+        return recipient_ != nullptr;
+    }
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &recipient) override
+    {
+        if (recipient == nullptr || recipient != recipient_) {
+            return true;
+        }
+        removeCount++;
+        wptr<IRemoteObject> self(static_cast<IRemoteObject *>(this));
+        recipient->OnRemoteDied(self);
+        return true;
+    }
+    bool IsObjectDead() const override
+    {
+        return false;
+    }
+    int Dump(int, const std::vector<std::u16string> &) override
+    {
+        return 0;
+    }
+
+    int32_t removeCount = 0;
+
+private:
+    sptr<DeathRecipient> recipient_;
+};
+
+class SynchronousRemoveObituaryCallbackStub : public TestDataFabricAddressCallbackStub {
+public:
+    sptr<IRemoteObject> AsObject() override
+    {
+        return remote_;
+    }
+
+    sptr<SynchronousRemoveObituaryRemote> remote_ = new SynchronousRemoveObituaryRemote();
+};
+
+// An IRemoteObject which counts death recipient calls and runs test hooks while the service cache lock
+// must not be held.
+class HookedDeathRemote : public IRemoteObject {
+public:
+    HookedDeathRemote() : IRemoteObject(u"HookedDeathRemote") {}
+    ~HookedDeathRemote() override = default;
+    int32_t GetObjectRefCount() override
+    {
+        return 0;
+    }
+    int SendRequest(uint32_t, MessageParcel &, MessageParcel &, MessageOption &) override
+    {
+        return 0;
+    }
+    bool AddDeathRecipient(const sptr<DeathRecipient> &) override
+    {
+        addCount_++;
+        if (onAdd_) {
+            onAdd_();
+        }
+        return true;
+    }
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &) override
+    {
+        removeCount_++;
+        if (onRemove_) {
+            onRemove_();
+        }
+        return true;
+    }
+    bool IsObjectDead() const override
+    {
+        return false;
+    }
+    int Dump(int, const std::vector<std::u16string> &) override
+    {
+        return 0;
+    }
+
+    std::function<void()> onAdd_;
+    std::function<void()> onRemove_;
+    int32_t addCount_ = 0;
+    int32_t removeCount_ = 0;
+};
+
+class HookedDeathCallbackStub : public TestDataFabricAddressCallbackStub {
+public:
+    sptr<IRemoteObject> AsObject() override
+    {
+        return remote_;
+    }
+
+    sptr<HookedDeathRemote> remote_ = new HookedDeathRemote();
+};
+
 // The service AddCallback/RemoveCallback take a generation out-parameter. The existing test cases
 // only check the cache side effect, wrap the calls so that the generation stays a local detail.
 inline bool TestAddCallback(DataFabricAddressServiceImpl *service, const DataFabricAddressParams &params,
@@ -225,7 +336,8 @@ inline int32_t TestRemoveCallback(DataFabricAddressServiceImpl *service, const D
     sptr<IRemoteObject> &callbackObject, sptr<IRemoteObject::DeathRecipient> &deathRecipient, bool &removed)
 {
     uint64_t generation = 0;
-    return service->RemoveCallback(params, callbackObject, deathRecipient, removed, generation);
+    DataFabricAddressServiceImpl::UnsubscribeMode mode = DataFabricAddressServiceImpl::UnsubscribeMode::NORMAL;
+    return service->RemoveCallback(params, callbackObject, deathRecipient, removed, generation, mode);
 }
 
 // Probes the subscribe call mutex from another thread. While the owner holds it across the manager call,
@@ -1572,11 +1684,13 @@ HWTEST_F(DataFabricAddressServiceImplTest, DataFabricAddressServiceImplTest051, 
     ASSERT_TRUE(TestAddCallback(service.get(), params, callback));
     ASSERT_EQ(service->Unsubscribe(params), RUN_OK);
     ASSERT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 1);
+    EXPECT_FALSE(DataFabricAddressTest::GetLastUnsubscribeRetry());
     ASSERT_TRUE(service->subscribeCacheMap_.empty());
 
     // The cache entry is already removed, the second call only retries the navigation manager tear down.
     EXPECT_EQ(service->Unsubscribe(params), RUN_OK);
     EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 2);
+    EXPECT_TRUE(DataFabricAddressTest::GetLastUnsubscribeRetry());
 }
 
 /**
@@ -2302,17 +2416,16 @@ HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_RejectedWithLiveCachedEntry
 }
 
 /**
- * @tc.name: RemoveDeadSubscriptions_MultipleStaleEntries_UsesHighestGeneration
- * @tc.desc: Test the cleanup releases the collection with the highest removed generation, the one the
- *           manager may still hold, when several stale entries are dropped at once.
+ * @tc.name: RemoveDeadSubscriptions_MultipleStaleEntries_ReleasesAllGenerations
+ * @tc.desc: Test the cleanup passes every removed generation to the manager when several stale entries
+ *           are dropped at once, so the manager tears down the collection held by any of them.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(DataFabricAddressServiceImplTest, RemoveDeadSubscriptions_MultipleStaleEntries_UsesHighestGeneration,
+HWTEST_F(DataFabricAddressServiceImplTest, RemoveDeadSubscriptions_MultipleStaleEntries_ReleasesAllGenerations,
     TestSize.Level0)
 {
     auto service = std::make_shared<DataFabricAddressServiceImpl>();
-    // The map order follows the params, so the entry with the higher generation is not the map-last one.
     NativePreferences::DataFabricAddressParams firstParams =
         DataFabricAddressTest::MakeCommuteSubscriptionParams({ 31.0, 121.0 }, { 31.5, 121.5 });
     NativePreferences::DataFabricAddressParams secondParams =
@@ -2335,9 +2448,14 @@ HWTEST_F(DataFabricAddressServiceImplTest, RemoveDeadSubscriptions_MultipleStale
 
     EXPECT_EQ(result, ABNORMAL_OPERATION_EXCEPTION);
     EXPECT_TRUE(service->subscribeCacheMap_.empty());
-    // The collection is released with the highest removed generation, not the map-last one.
     EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetLastUnsubscribeGeneration(), secondGeneration);
+    std::vector<uint64_t> releasedGenerations = DataFabricAddressTest::GetLastUnsubscribeGenerations();
+    ASSERT_EQ(releasedGenerations.size(), 2u);
+    EXPECT_TRUE(std::find(releasedGenerations.begin(), releasedGenerations.end(), firstGeneration) !=
+        releasedGenerations.end());
+    EXPECT_TRUE(std::find(releasedGenerations.begin(), releasedGenerations.end(), secondGeneration) !=
+        releasedGenerations.end());
 }
 
 /**
@@ -2791,7 +2909,9 @@ HWTEST_F(DataFabricAddressServiceImplTest, RemoveDeadSubscriptions_NullCallbackR
     service->subscribeCacheMap_[params] =
         DataFabricAddressServiceImpl::SubscribeCacheData{ recipient, nullCallback, 0, 1 };
 
-    EXPECT_EQ(service->RemoveDeadSubscriptions(), 0u);
+    DataFabricAddressServiceImpl::PendingRemovals pendingRemovals;
+    EXPECT_TRUE(service->RemoveDeadSubscriptions(pendingRemovals).empty());
+    EXPECT_TRUE(pendingRemovals.empty());
     ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
 }
 
@@ -2812,7 +2932,11 @@ HWTEST_F(DataFabricAddressServiceImplTest, RemoveDeadSubscriptions_NullRecipient
     service->subscribeCacheMap_[params] =
         DataFabricAddressServiceImpl::SubscribeCacheData{ nullptr, deadCallback, 0, 1 };
 
-    EXPECT_EQ(service->RemoveDeadSubscriptions(), 1u);
+    DataFabricAddressServiceImpl::PendingRemovals pendingRemovals;
+    std::vector<uint64_t> removedGenerations = service->RemoveDeadSubscriptions(pendingRemovals);
+    ASSERT_EQ(removedGenerations.size(), 1u);
+    EXPECT_EQ(removedGenerations[0], 1u);
+    EXPECT_TRUE(pendingRemovals.empty());
     EXPECT_TRUE(service->subscribeCacheMap_.empty());
 }
 
@@ -2865,36 +2989,66 @@ HWTEST_F(DataFabricAddressServiceImplTest, AddCallback_DeathRecipientAllocationF
 }
 
 /**
- * @tc.name: AddNewSubscription_EntryExists_RemovesRecipient
- * @tc.desc: Test AddNewSubscription removes the registered recipient when the key already exists at commit.
+ * @tc.name: AddCallback_EntryAppearsDuringRegistration_RemovesRecipient
+ * @tc.desc: Test AddCallback removes the registered recipient when the cache entry appears while the death
+ *           recipient is being registered outside the cache lock.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(DataFabricAddressServiceImplTest, AddNewSubscription_EntryExists_RemovesRecipient, TestSize.Level0)
+HWTEST_F(DataFabricAddressServiceImplTest, AddCallback_EntryAppearsDuringRegistration_RemovesRecipient,
+    TestSize.Level0)
 {
     auto service = std::make_shared<DataFabricAddressServiceImpl>();
     NativePreferences::DataFabricAddressParams params =
         DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
             DataFabricAddressTest::MakeWgs84CompanyPoint());
     sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
-    ASSERT_TRUE(TestAddCallback(service.get(), params, ownerCallback));
-    sptr<IRemoteObject::DeathRecipient> ownerRecipient = service->subscribeCacheMap_[params].cbDeathRecipient;
-    const uint64_t ownerGeneration = service->subscribeCacheMap_[params].generation;
-    sptr<RecipientCountingCallbackStub> otherCallback = new RecipientCountingCallbackStub();
-    uint64_t generation = 0;
-    bool result = false;
-    {
+    sptr<HookedDeathCallbackStub> otherCallback = new HookedDeathCallbackStub();
+    otherCallback->remote_->onAdd_ = [&]() {
         std::lock_guard<std::mutex> lock(service->subscribersMutex_);
-        result = service->AddNewSubscription(params, otherCallback, generation);
-    }
+        service->subscribeCacheMap_[params] =
+            DataFabricAddressServiceImpl::SubscribeCacheData{ nullptr, ownerCallback, 0, 77 };
+    };
 
-    EXPECT_FALSE(result);
+    EXPECT_FALSE(TestAddCallback(service.get(), params, otherCallback));
+
     ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
     EXPECT_TRUE(service->subscribeCacheMap_[params].callback == ownerCallback);
-    EXPECT_TRUE(service->subscribeCacheMap_[params].cbDeathRecipient == ownerRecipient);
-    EXPECT_EQ(service->subscribeCacheMap_[params].generation, ownerGeneration);
-    EXPECT_EQ(otherCallback->countingRemote_->addCount_, 1);
-    EXPECT_EQ(otherCallback->countingRemote_->removeCount_, 1);
+    EXPECT_EQ(otherCallback->remote_->addCount_, 1);
+    EXPECT_EQ(otherCallback->remote_->removeCount_, 1);
+}
+
+/**
+ * @tc.name: AddCallback_EntryRemovedDuringRegistration_RemovesRecipient
+ * @tc.desc: Test AddCallback removes the registered recipient when the cached entry disappears while the
+ *           death recipient is being registered outside the cache lock.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, AddCallback_EntryRemovedDuringRegistration_RemovesRecipient,
+    TestSize.Level0)
+{
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    sptr<IDataFabricAddressCallback> ownerCallback = new TestDataFabricAddressCallbackStub();
+    {
+        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
+        service->subscribeCacheMap_[params] =
+            DataFabricAddressServiceImpl::SubscribeCacheData{ nullptr, ownerCallback, 0, 55 };
+    }
+    sptr<HookedDeathCallbackStub> otherCallback = new HookedDeathCallbackStub();
+    otherCallback->remote_->onAdd_ = [&]() {
+        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
+        service->subscribeCacheMap_.erase(params);
+    };
+
+    EXPECT_FALSE(TestAddCallback(service.get(), params, otherCallback));
+
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+    EXPECT_EQ(otherCallback->remote_->addCount_, 1);
+    EXPECT_EQ(otherCallback->remote_->removeCount_, 1);
 }
 
 /**
@@ -2922,5 +3076,205 @@ HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_SameParamsOtherCaller_Retur
     EXPECT_EQ(result, SUBSCRIBE_EXCEPTION);
     ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
     EXPECT_TRUE(service->subscribeCacheMap_[params].callback == ownerCallback);
+    EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
+}
+
+/**
+ * @tc.name: Subscribe_ManagerFailureAfterCleanup_ReleasesStaleCollection
+ * @tc.desc: Test a subscription which fails in the navigation manager releases the collection of the stale
+ *           entry dropped before the request, because the rolled back cache has no owner left.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_ManagerFailureAfterCleanup_ReleasesStaleCollection,
+    TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    NativePreferences::DataFabricAddressParams deadParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams({ 30.0, 120.0 }, { 30.5, 120.5 });
+    sptr<DeadRemoteCallbackStub> deadCallback = new DeadRemoteCallbackStub();
+    ASSERT_TRUE(TestAddCallback(service.get(), deadParams, deadCallback));
+    const uint64_t deadGeneration = service->subscribeCacheMap_[deadParams].generation;
+    deadCallback->deadRemote_->MarkDead();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+    EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetLastUnsubscribeGeneration(), deadGeneration);
+}
+
+/**
+ * @tc.name: Unsubscribe_SynchronousObituaryOnRemove_SkipsCleanup
+ * @tc.desc: Test a death notice delivered synchronously from RemoveDeathRecipient is ignored instead of
+ *           reentering the call mutex held by Unsubscribe, and the teardown still completes.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Unsubscribe_SynchronousObituaryOnRemove_SkipsCleanup,
+    TestSize.Level0)
+{
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<SynchronousRemoveObituaryCallbackStub> callback = new SynchronousRemoveObituaryCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    ASSERT_TRUE(TestAddCallback(service.get(), params, callback));
+    ASSERT_EQ(service->subscribeCacheMap_.size(), 1u);
+
+    int32_t result = service->Unsubscribe(params);
+
+    EXPECT_EQ(result, RUN_OK);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+    EXPECT_EQ(callback->remote_->removeCount, 1);
+    EXPECT_EQ(DataFabricAddressTest::GetUnsubscribeManagerCallCount(), 1);
+}
+
+/**
+ * @tc.name: NextGeneration_SkipZeroAfterWrap
+ * @tc.desc: Test NextGeneration never returns the zero sentinel even when the counter wraps around.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, NextGeneration_SkipZeroAfterWrap, TestSize.Level0)
+{
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    sptr<IDataFabricAddressCallback> firstCallback = new TestDataFabricAddressCallbackStub();
+    sptr<IDataFabricAddressCallback> secondCallback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams firstParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams({ 30.0, 120.0 }, { 30.5, 120.5 });
+    NativePreferences::DataFabricAddressParams secondParams =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams({ 31.0, 121.0 }, { 31.5, 121.5 });
+
+    service->nextGeneration_ = static_cast<uint64_t>(-1);
+    ASSERT_TRUE(TestAddCallback(service.get(), firstParams, firstCallback));
+    ASSERT_TRUE(TestAddCallback(service.get(), secondParams, secondCallback));
+
+    EXPECT_EQ(service->subscribeCacheMap_[firstParams].generation, static_cast<uint64_t>(-1));
+    EXPECT_NE(service->subscribeCacheMap_[secondParams].generation, 0u);
+    EXPECT_EQ(service->subscribeCacheMap_[secondParams].generation, 1u);
+}
+
+/**
+ * @tc.name: Subscribe_NewSubscriptionRollbackEntryMissing_NoCrash
+ * @tc.desc: Test rolling back a new subscription tolerates the cache entry having been removed during the
+ *           navigation manager call.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_NewSubscriptionRollbackEntryMissing_NoCrash, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    DataFabricAddressTest::SetSubscribeNavigationManagerHook([&service]() {
+        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
+        service->subscribeCacheMap_.clear();
+    });
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+}
+
+/**
+ * @tc.name: Subscribe_NewSubscriptionRollbackNullCachedCallback_NoPendingRemoval
+ * @tc.desc: Test rolling back a new subscription tolerates a null cached callback without collecting a
+ *           death recipient removal.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_NewSubscriptionRollbackNullCachedCallback_NoPendingRemoval,
+    TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    DataFabricAddressTest::SetSubscribeNavigationManagerHook([&service, &params]() {
+        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
+        auto iter = service->subscribeCacheMap_.find(params);
+        if (iter != service->subscribeCacheMap_.end()) {
+            iter->second.callback = nullptr;
+        }
+    });
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+}
+
+/**
+ * @tc.name: Subscribe_NewSubscriptionRollbackNullCachedRecipient_NoPendingRemoval
+ * @tc.desc: Test rolling back a new subscription tolerates a null cached death recipient without collecting
+ *           a removal.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_NewSubscriptionRollbackNullCachedRecipient_NoPendingRemoval,
+    TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    DataFabricAddressTest::SetSubscribeNavigationManagerResult(INTERNAL_EXCEPTION);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    DataFabricAddressTest::SetSubscribeNavigationManagerHook([&service, &params]() {
+        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
+        auto iter = service->subscribeCacheMap_.find(params);
+        if (iter != service->subscribeCacheMap_.end()) {
+            iter->second.cbDeathRecipient = nullptr;
+        }
+    });
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, INTERNAL_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
+}
+
+/**
+ * @tc.name: Subscribe_InvalidParams_RejectedBeforeCache
+ * @tc.desc: Test a subscription rejected by ValidateParams does not cache the callback or reach the manager.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressServiceImplTest, Subscribe_InvalidParams_RejectedBeforeCache, TestSize.Level0)
+{
+    InitFactory();
+    DataFabricAddressTest::SetGetDistanceResult(true, 5000.0);
+    auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    NativePreferences::DataFabricAddressParams params =
+        DataFabricAddressTest::MakeCommuteSubscriptionParams(DataFabricAddressTest::MakeWgs84HomePoint(),
+            DataFabricAddressTest::MakeWgs84CompanyPoint());
+    params.locationInfo.points.pop_back();
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+
+    int32_t result = service->Subscribe(params, callback);
+
+    EXPECT_EQ(result, PARAMETER_EXCEPTION);
+    EXPECT_TRUE(service->subscribeCacheMap_.empty());
     EXPECT_EQ(DataFabricAddressTest::GetSubscribeActionCount(), 0);
 }

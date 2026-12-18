@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 #include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
@@ -37,9 +38,12 @@ int32_t GetLastSubscribeAction();
 int32_t GetUnsubscribeManagerCallCount();
 void SetLocatorHadSubscription(bool hadSubscription);
 int32_t GetLocatorRemovedCount();
-// The last generation passed to the unsubscription, used by the tests to prove the generation of
+// The generations passed to the last unsubscription, used by the tests to prove the generation of
 // the removed cache entry reaches the manager instead of only observing the call count.
 uint64_t GetLastUnsubscribeGeneration();
+std::vector<uint64_t> GetLastUnsubscribeGenerations();
+// Whether the last unsubscription was an explicit retry of an already removed cache entry.
+bool GetLastUnsubscribeRetry();
 // The last generation passed to the subscription, used by the tests to prove a repeat subscription
 // reuses the generation of the cached entry.
 uint64_t GetLastSubscribeGeneration();

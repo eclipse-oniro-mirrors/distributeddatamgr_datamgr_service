@@ -46,7 +46,7 @@ bool ReferenceLocationInfo::Unmarshal(MessageParcel &parcel)
     if (!parcel.ReadInt32(actionValue) || !parcel.ReadInt32(pointsCount)) {
         return false;
     }
-    if (pointsCount > POINTS_MAX_COUNT) {
+    if (pointsCount < 0 || pointsCount > POINTS_MAX_COUNT) {
         return false;
     }
     // An out-of-range action would otherwise be cached and occupy the single subscriber slot.
