@@ -52,6 +52,11 @@ private:
         NORMAL,
         RETRY,
     };
+    enum class RemovalOutcome {
+        REMOVED,
+        NOT_OWNER,
+        NOT_CACHED,
+    };
     // Tracks the remote object whose death recipient is being registered or removed on this thread, so a
     // synchronous death notice delivered by that call does not reenter the call mutexes held by the caller.
     class DeathRecipientGuard {
@@ -180,9 +185,11 @@ private:
         const PreparedSubscription& prepared, PendingRemovals& pendingRemovals);
     // Called with subscribersMutex_ held, it collects the replaced owner's recipient once committed.
     void RemoveReplacedRecipient(const PreparedSubscription& prepared, PendingRemovals& pendingRemovals);
-    int32_t RemoveCallback(const DataFabricAddressParams& inputParams, sptr<IRemoteObject>& callbackObject,
-        sptr<IRemoteObject::DeathRecipient>& deathRecipient, bool& removed, uint64_t& generation,
-        UnsubscribeMode& mode);
+    // Called with subscribersMutex_ held, it removes the cached subscription and returns the removal outcome.
+    RemovalOutcome RemoveCallback(const DataFabricAddressParams& inputParams, SubscribeCacheData& removedEntry);
+    int32_t HandleMissingSubscription(UnsubscribeMode mode);
+    void ReleaseRemovedCallback(const SubscribeCacheData& removedEntry);
+    void ReportUnsubscribeResult(int32_t status);
     int32_t ObtainWgs84ReferencePoints(const ReferenceLocationInfo &referenceInfo,
         NativePreferences::LocationPoint& homePoint, NativePreferences::LocationPoint& companyPoint);
     int32_t IsSupportedCommuteDistance(const NativePreferences::LocationPoint& homePoint,

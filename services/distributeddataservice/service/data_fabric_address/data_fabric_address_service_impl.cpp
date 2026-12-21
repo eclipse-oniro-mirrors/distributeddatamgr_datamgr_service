@@ -589,84 +589,82 @@ int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams&
     ZLOGI("Service Unsubscribe enter.");
     // Serialize with Subscribe so the removal cannot interleave with a subscribe committing the subscription.
     std::lock_guard<std::mutex> callLock(subscribeCallMutex_);
-    sptr<IRemoteObject> callbackObject { nullptr };
-    sptr<IRemoteObject::DeathRecipient> deathRecipient { nullptr };
-    int32_t result = RUN_OK;
-    int32_t errorCode = INTERNAL_EXCEPTION;
-    bool removed = false;
+    SubscribeCacheData removedEntry;
+    RemovalOutcome outcome = RemovalOutcome::NOT_CACHED;
     UnsubscribeMode mode = UnsubscribeMode::NORMAL;
-    uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(subscribersMutex_);
         if (!factory_.IsInited()) {
             // The locator is not required to tear the subscription down.
             ZLOGW("Unsubscribe before the locator is inited, tear the subscription down anyway.");
         }
-        result = RemoveCallback(inputParams, callbackObject, deathRecipient, removed, generation, mode);
-        if (result != RUN_OK) {
-            errorCode = REMOVE_CALLBACK_FAILED;
+        outcome = RemoveCallback(inputParams, removedEntry);
+        if (outcome == RemovalOutcome::NOT_CACHED &&
+            IPCSkeleton::GetCallingFullTokenID() == lastSubscribedToken_) {
+            mode = UnsubscribeMode::RETRY;
         }
     }
-    if (result != RUN_OK) {
-        // The event is reported outside the cache lock, the write may block.
-        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE", errorCode);
-        return result;
-    }
-    if (!removed) {
+    if (outcome == RemovalOutcome::NOT_OWNER) {
         // The caller does not own the subscription, it must not stop the collection of another caller.
-        ZLOGI("Service Unsubscribe exit, the caller does not own the subscription.");
-        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_SUCCESS);
-        return RUN_OK;
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE",
+            REMOVE_CALLBACK_FAILED);
+        return UNSUBSCRIBE_EXCEPTION;
     }
-
-    if (callbackObject != nullptr) {
-        UnregisterDeathRecipient(callbackObject, deathRecipient);
+    if (outcome == RemovalOutcome::NOT_CACHED) {
+        return HandleMissingSubscription(mode);
     }
-    int32_t status = RUN_OK;
-    if (mode == UnsubscribeMode::RETRY) {
-        status = NavigationManager::GetInstance().RetryUnsubscribeNavigationManager();
-    } else {
-        status = NavigationManager::GetInstance().UnsubscribeNavigationManager(generation);
-    }
-    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE,
-        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
+    ReleaseRemovedCallback(removedEntry);
+    int32_t status = NavigationManager::GetInstance().UnsubscribeNavigationManager(removedEntry.generation);
+    ReportUnsubscribeResult(status);
     return status;
 }
 
-int32_t DataFabricAddressServiceImpl::RemoveCallback(const DataFabricAddressParams& inputParams,
-    sptr<IRemoteObject>& callbackObject, sptr<IRemoteObject::DeathRecipient>& deathRecipient, bool& removed,
-    uint64_t& generation, UnsubscribeMode& mode)
+DataFabricAddressServiceImpl::RemovalOutcome DataFabricAddressServiceImpl::RemoveCallback(
+    const DataFabricAddressParams& inputParams, SubscribeCacheData& removedEntry)
 {
     ZLOGI("Service RemoveCallback enter.");
-    removed = false;
-    mode = UnsubscribeMode::NORMAL;
-    generation = 0;
     const auto iter = subscribeCacheMap_.find(inputParams);
     if (iter == subscribeCacheMap_.end()) {
-        // The first unsubscribe removed the entry before the tear down, only the last owner may retry.
-        removed = IPCSkeleton::GetCallingFullTokenID() == lastSubscribedToken_;
-        if (removed) {
-            mode = UnsubscribeMode::RETRY;
-            ZLOGW("The params are not cached, only the owner retries the tear down.");
-        } else {
-            ZLOGW("The inputParams not exist in the subscribeCacheMap_, treat as already unsubscribed.");
-        }
+        return RemovalOutcome::NOT_CACHED;
+    }
+    if (iter->second.callerFullTokenId != IPCSkeleton::GetCallingFullTokenID()) {
+        ZLOGE("The caller is not the origin subscriber of the params, can not remove the callback.");
+        return RemovalOutcome::NOT_OWNER;
+    }
+    removedEntry = iter->second;
+    subscribeCacheMap_.erase(iter);
+    ZLOGI("Service RemoveCallback exit.");
+    return RemovalOutcome::REMOVED;
+}
+
+int32_t DataFabricAddressServiceImpl::HandleMissingSubscription(UnsubscribeMode mode)
+{
+    if (mode == UnsubscribeMode::NORMAL) {
+        ZLOGW("The inputParams not exist in the subscribeCacheMap_, treat as already unsubscribed.");
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_SUCCESS);
         return RUN_OK;
     }
-    auto &cacheData = iter->second;
-    if (cacheData.callerFullTokenId != IPCSkeleton::GetCallingFullTokenID()) {
-        ZLOGE("The caller is not the origin subscriber of the params, can not remove the callback.");
-        return UNSUBSCRIBE_EXCEPTION;
+    ZLOGW("The params are not cached, only the owner retries the tear down.");
+    int32_t status = NavigationManager::GetInstance().RetryUnsubscribeNavigationManager();
+    ReportUnsubscribeResult(status);
+    return status;
+}
+
+void DataFabricAddressServiceImpl::ReleaseRemovedCallback(const SubscribeCacheData& removedEntry)
+{
+    sptr<IRemoteObject> object { nullptr };
+    if (removedEntry.callback != nullptr) {
+        object = removedEntry.callback->AsObject();
     }
-    if (cacheData.callback != nullptr && cacheData.cbDeathRecipient != nullptr) {
-        callbackObject = cacheData.callback->AsObject();
-        deathRecipient = cacheData.cbDeathRecipient;
+    if (object != nullptr && removedEntry.cbDeathRecipient != nullptr) {
+        UnregisterDeathRecipient(object, removedEntry.cbDeathRecipient);
     }
-    generation = cacheData.generation;
-    subscribeCacheMap_.erase(iter);
-    removed = true;
-    ZLOGI("Service RemoveCallback exit.");
-    return RUN_OK;
+}
+
+void DataFabricAddressServiceImpl::ReportUnsubscribeResult(int32_t status)
+{
+    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE,
+        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
 }
 
 int32_t DataFabricAddressServiceImpl::ValidateParams(const DataFabricAddressParams &inputParams,
