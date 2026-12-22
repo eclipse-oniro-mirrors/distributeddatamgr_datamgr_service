@@ -72,6 +72,7 @@ private:
     std::string extUri_ = "";
     std::string backup_ = "";
     std::string user_ = "";
+    std::string dataDir_ = "";
     std::string replicaPath_ = "";
     uint32_t binlogFileSize_ = 0;
     std::mutex initMutex_;

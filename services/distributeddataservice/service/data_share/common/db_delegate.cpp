@@ -87,6 +87,16 @@ bool DBDelegate::Delete(const DistributedData::StoreMetaData &metaData)
     // delete function.
     auto eraseFunc = [&metaData](auto &, std::map<std::string, std::shared_ptr<Entity>> &stores) -> bool {
         stores.erase(metaData.storeId);
+        // Account isolation: Create() caches entries under "storeId/accountId".
+        // Erase all account variants by matching the "storeId/" prefix.
+        std::string prefix = metaData.storeId + "/";
+        for (auto it = stores.begin(); it != stores.end();) {
+            if (it->first.size() > prefix.size() && it->first.compare(0, prefix.size(), prefix) == 0) {
+                it = stores.erase(it);
+            } else {
+                ++it;
+            }
+        }
         return !stores.empty();
     };
 

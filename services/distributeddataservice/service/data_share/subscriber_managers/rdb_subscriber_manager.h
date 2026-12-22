@@ -64,7 +64,8 @@ public:
     void Emit(const std::string &uri, int64_t subscriberId, const std::string &bundleName,
         std::shared_ptr<Context> context);
     void Emit(const std::string &uri, std::shared_ptr<Context> context);
-    void Emit(const std::string &uri, int32_t userId, DistributedData::StoreMetaData &metaData);
+    void Emit(const std::string &uri, int32_t userId, DistributedData::StoreMetaData &metaData,
+        int32_t accountId = -1);
     void EmitByKey(const Key &key, int32_t userId, const DistributedData::StoreMetaData &metaData);
     DistributedData::StoreMetaData GenMetaDataFromContext(const std::shared_ptr<Context> context);
     std::vector<Key> GetKeysByUri(const std::string &uri);

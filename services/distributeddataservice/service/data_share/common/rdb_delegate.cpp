@@ -119,7 +119,8 @@ bool RdbDelegate::Init(const DistributedData::StoreMetaData &meta, int version,
     bool registerFunction, const std::string &extUri, const std::string &backup)
 {
     std::lock_guard<std::mutex> lock(initMutex_);
-    if (isInited_ && replicaPath_ == meta.replicaPath && binlogFileSize_ == meta.binlogFileSize) {
+    if (isInited_ && dataDir_ == meta.dataDir && replicaPath_ == meta.replicaPath &&
+        binlogFileSize_ == meta.binlogFileSize) {
         return true;
     }
     if (isInited_) {
@@ -150,6 +151,7 @@ bool RdbDelegate::Init(const DistributedData::StoreMetaData &meta, int version,
         RdbDelegate::TryAndSend(errCode_);
         return false;
     }
+    dataDir_ = meta.dataDir;
     replicaPath_ = meta.replicaPath;
     binlogFileSize_ = meta.binlogFileSize;
     isInited_ = true;
