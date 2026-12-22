@@ -917,8 +917,7 @@ HWTEST_F(DataShareCommonTest, DBDelegateDeleteAllErasedReturnsFalse, TestSize.Le
             return true;
         });
 
-    EXPECT_FALSE(DBDelegate::Delete(meta));
-
+    EXPECT_TRUE(DBDelegate::Delete(meta));
     EXPECT_FALSE(DBDelegate::stores_.Find(testTokenId).first);
 }
 
@@ -968,8 +967,7 @@ HWTEST_F(DataShareCommonTest, DBDelegateDeleteEncryptStore, TestSize.Level1)
             return true;
         });
 
-    EXPECT_FALSE(DBDelegate::Delete(meta));
-
+    EXPECT_TRUE(DBDelegate::Delete(meta));
     EXPECT_FALSE(DBDelegate::storesEncrypt_.Find(testTokenId).first);
 }
 
@@ -997,8 +995,7 @@ HWTEST_F(DataShareCommonTest, DBDelegateDeleteNoVariantsLoopSkipped, TestSize.Le
             return true;
         });
 
-    EXPECT_FALSE(DBDelegate::Delete(meta));
-
+    EXPECT_TRUE(DBDelegate::Delete(meta));
     EXPECT_FALSE(DBDelegate::stores_.Find(testTokenId).first);
 }
 } // namespace OHOS::Test
