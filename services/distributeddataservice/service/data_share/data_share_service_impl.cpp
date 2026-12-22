@@ -152,7 +152,8 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::InsertEx(const std::string &ur
         auto [errCode, ret] = dbDelegate->InsertEx(providerInfo.tableName, valuesBucket);
         if (errCode == E_OK && ret > 0) {
             NotifyChange(uri, providerInfo.visitedUserId);
-            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData, providerInfo.accountId);
+            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData,
+                providerInfo.accountId);
         }
         if (errCode != E_OK) {
             ReportExcuteFault(callingTokenId, providerInfo, errCode, func);
@@ -300,7 +301,8 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::UpdateEx(const std::string &ur
         auto [errCode, ret] = dbDelegate->UpdateEx(providerInfo.tableName, predicate, valuesBucket);
         if (errCode == E_OK && ret > 0) {
             NotifyChange(uri, providerInfo.visitedUserId);
-            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData, providerInfo.accountId);
+            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData,
+                providerInfo.accountId);
         }
         if (errCode != E_OK) {
             ReportExcuteFault(callingTokenId, providerInfo, errCode, func);
@@ -336,7 +338,8 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::DeleteEx(const std::string &ur
         auto [errCode, ret] = dbDelegate->DeleteEx(providerInfo.tableName, predicate);
         if (errCode == E_OK && ret > 0) {
             NotifyChange(uri, providerInfo.visitedUserId);
-            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData, providerInfo.accountId);
+            RdbSubscriberManager::GetInstance().Emit(uri, providerInfo.visitedUserId, metaData,
+                providerInfo.accountId);
         }
         if (errCode != E_OK) {
             ReportExcuteFault(callingTokenId, providerInfo, errCode, func);

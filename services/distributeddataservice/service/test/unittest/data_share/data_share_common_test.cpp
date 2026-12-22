@@ -781,4 +781,195 @@ HWTEST_F(DataShareCommonTest, DBDelegateTest002, TestSize.Level0) {
     EXPECT_EQ(delegate.extUri_, "extUri");
     EXPECT_EQ(delegate.backup_, "backup");
 }
+
+/**
+ * @tc.name: RdbDelegateInitSameDataDirSkipsReopen
+ * @tc.desc: Init keeps the current handle when dataDir_ matches (all fields same)
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Set isInited_=true, dataDir_="/data/test/db", replicaPath_="/replica/a", binlogFileSize_=4096
+ *   2. Call Init with meta having same dataDir, replicaPath, binlogFileSize
+ *   3. Expect Init returns true (short-circuit), tokenId_ unchanged
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, RdbDelegateInitSameDataDirSkipsReopen, TestSize.Level1)
+{
+    RdbDelegate delegate;
+    delegate.isInited_ = true;
+    delegate.dataDir_ = "/data/test/el1/db";
+    delegate.replicaPath_ = "/data/replica/a";
+    delegate.binlogFileSize_ = 4096;
+    delegate.tokenId_ = 7;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = 1;
+    meta.dataDir = "/data/test/el1/db";
+    meta.replicaPath = "/data/replica/a";
+    meta.binlogFileSize = 4096;
+
+    EXPECT_TRUE(delegate.Init(meta, 0, false, "", ""));
+    EXPECT_EQ(delegate.tokenId_, 7);
+    EXPECT_EQ(delegate.dataDir_, "/data/test/el1/db");
+}
+
+/**
+ * @tc.name: RdbDelegateInitDataDirChangeReopens
+ * @tc.desc: Init releases the old handle when dataDir_ differs even if replicaPath and binlogFileSize are unchanged
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Set isInited_=true, dataDir_="/data/test/account1/db", replicaPath_="/replica/a", binlogFileSize_=4096
+ *   2. Call Init with meta.dataDir="" (differs), same replicaPath and binlogFileSize
+ *   3. Expect Init returns false (reset triggered, reopen fails on empty dataDir), isInited_=false
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, RdbDelegateInitDataDirChangeReopens, TestSize.Level1)
+{
+    RdbDelegate delegate;
+    delegate.isInited_ = true;
+    delegate.dataDir_ = "/data/test/account1/db";
+    delegate.replicaPath_ = "/data/replica/a";
+    delegate.binlogFileSize_ = 4096;
+    delegate.tokenId_ = 7;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = 1;
+    meta.dataDir = ""; // differs from dataDir_ → short-circuit fails
+    meta.replicaPath = "/data/replica/a"; // same
+    meta.binlogFileSize = 4096; // same
+
+    // dataDir differs → reset → Init fails on empty dataDir
+    EXPECT_FALSE(delegate.Init(meta, 0, false, "", ""));
+    EXPECT_FALSE(delegate.isInited_);
+}
+
+/**
+ * @tc.name: DBDelegateDeleteErasesAccountVariants
+ * @tc.desc: Delete erases storeId and all storeId/accountId prefix variants, preserves non-matching entries
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Insert storeId, storeId/1, storeId/2, and other_store into stores_ under a test tokenId
+ *   2. Call DBDelegate::Delete with matching storeId
+ *   3. Verify storeId, storeId/1, storeId/2 erased; other_store preserved; Delete returns true
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, DBDelegateDeleteErasesAccountVariants, TestSize.Level1)
+{
+    constexpr uint32_t testTokenId = 99990;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = testTokenId;
+    meta.storeId = "test_store";
+    meta.isEncrypt = false;
+
+    auto cachedStore = std::make_shared<RdbDelegate>();
+    DBDelegate::stores_.Compute(testTokenId,
+        [&meta, &cachedStore](auto &, std::map<std::string, std::shared_ptr<DBDelegate::Entity>> &stores) {
+            stores[meta.storeId] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            stores[meta.storeId + "/1"] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            stores[meta.storeId + "/2"] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            stores["other_store"] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            return true;
+        });
+
+    EXPECT_TRUE(DBDelegate::Delete(meta));
+
+    bool storeIdErased = false;
+    bool variant1Erased = false;
+    bool variant2Erased = false;
+    bool otherPreserved = false;
+    DBDelegate::stores_.Compute(testTokenId,
+        [&meta, &storeIdErased, &variant1Erased, &variant2Erased, &otherPreserved](
+            auto &, std::map<std::string, std::shared_ptr<DBDelegate::Entity>> &stores) {
+            storeIdErased = stores.find(meta.storeId) == stores.end();
+            variant1Erased = stores.find(meta.storeId + "/1") == stores.end();
+            variant2Erased = stores.find(meta.storeId + "/2") == stores.end();
+            otherPreserved = stores.find("other_store") != stores.end();
+            return true;
+        });
+    EXPECT_TRUE(storeIdErased);
+    EXPECT_TRUE(variant1Erased);
+    EXPECT_TRUE(variant2Erased);
+    EXPECT_TRUE(otherPreserved);
+
+    DBDelegate::stores_.Erase(testTokenId);
+}
+
+/**
+ * @tc.name: DBDelegateDeleteAllErasedReturnsFalse
+ * @tc.desc: Delete returns false when all entries under a tokenId are erased (stores empty)
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Insert only storeId and storeId/5 (both match prefix)
+ *   2. Call DBDelegate::Delete → all erased → stores empty → returns false
+ *   3. Verify tokenId entry removed from outer map
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, DBDelegateDeleteAllErasedReturnsFalse, TestSize.Level1)
+{
+    constexpr uint32_t testTokenId = 99991;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = testTokenId;
+    meta.storeId = "solo_store";
+    meta.isEncrypt = false;
+
+    auto cachedStore = std::make_shared<RdbDelegate>();
+    DBDelegate::stores_.Compute(testTokenId,
+        [&meta, &cachedStore](auto &, std::map<std::string, std::shared_ptr<DBDelegate::Entity>> &stores) {
+            stores[meta.storeId] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            stores[meta.storeId + "/5"] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            return true;
+        });
+
+    EXPECT_FALSE(DBDelegate::Delete(meta));
+
+    EXPECT_FALSE(DBDelegate::stores_.Find(testTokenId).first);
+}
+
+/**
+ * @tc.name: DBDelegateDeleteTokenIdNotFound
+ * @tc.desc: Delete returns false when tokenId is not in the cache (ComputeIfPresent not called)
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Call DBDelegate::Delete with a tokenId not present in stores_
+ *   2. Expect returns false (ComputeIfPresent returns false)
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, DBDelegateDeleteTokenIdNotFound, TestSize.Level1)
+{
+    constexpr uint32_t ghostTokenId = 99992;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = ghostTokenId;
+    meta.storeId = "ghost_store";
+    meta.isEncrypt = false;
+
+    EXPECT_FALSE(DBDelegate::Delete(meta));
+}
+
+/**
+ * @tc.name: DBDelegateDeleteEncryptStore
+ * @tc.desc: Delete operates on storesEncrypt_ when metaData.isEncrypt is true
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Insert storeId and storeId/3 into storesEncrypt_ under a test tokenId
+ *   2. Call DBDelegate::Delete with isEncrypt=true
+ *   3. Verify all erased, returns false (stores empty)
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, DBDelegateDeleteEncryptStore, TestSize.Level1)
+{
+    constexpr uint32_t testTokenId = 99993;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = testTokenId;
+    meta.storeId = "encrypt_store";
+    meta.isEncrypt = true;
+
+    auto cachedStore = std::make_shared<RdbDelegate>();
+    DBDelegate::storesEncrypt_.Compute(testTokenId,
+        [&meta, &cachedStore](auto &, std::map<std::string, std::shared_ptr<DBDelegate::Entity>> &stores) {
+            stores[meta.storeId] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            stores[meta.storeId + "/3"] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            return true;
+        });
+
+    EXPECT_FALSE(DBDelegate::Delete(meta));
+
+    EXPECT_FALSE(DBDelegate::storesEncrypt_.Find(testTokenId).first);
+}
 } // namespace OHOS::Test

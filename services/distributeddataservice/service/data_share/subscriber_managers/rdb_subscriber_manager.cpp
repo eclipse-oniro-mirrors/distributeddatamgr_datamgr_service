@@ -366,7 +366,7 @@ void RdbSubscriberManager::EmitByKey(const Key &key, int32_t userId, const Distr
         return true;
     });
     if (!observers.empty()) {
-        Notify(key, userId, observers, metaData, URIUtils::GetAccountIdFromProxyURI(key.uri));
+        Notify(key, userId, observers, metaData);
     }
 }
 

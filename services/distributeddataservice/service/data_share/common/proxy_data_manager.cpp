@@ -862,18 +862,19 @@ int32_t PublishedProxyData::BuildInitMultiValues(DataShareProxyData &data, const
 {
     if (!data.multiValues_.empty()) {
         std::map<std::string, DataProxyValue> mergedData;
-        size_t currentTotal = 0;
-        // maxValueLength is int32_t enum but always positive, safe to cast to size_t for comparison
-        size_t maxValueLength = static_cast<size_t>(data.maxValueLength_);
+        size_t totalSize = 0;
         for (auto &[placeholderId, keyMap] : data.multiValues_) {
             for (auto &[key, value] : keyMap) {
-                int32_t ret = CheckValueAndTotalLimits(value, currentTotal, maxValueLength);
-                if (ret != SUCCESS) {
-                    return ret;
-                }
                 mergedData[key] = value;
-                currentTotal += PublishedProxyData::GetValueLength(value);
+                totalSize += PublishedProxyData::GetValueLength(value);
             }
+        }
+
+        // maxValueLength is int32_t enum but always positive, safe to cast to size_t for comparison
+        if (totalSize > static_cast<size_t>(data.maxValueLength_)) {
+            ZLOGE("BuildInitMultiValues total size over limit, size %{public}zu > max %{public}zu",
+                totalSize, static_cast<size_t>(data.maxValueLength_));
+            return OVER_LIMIT;
         }
 
         data.multiValues_.clear();

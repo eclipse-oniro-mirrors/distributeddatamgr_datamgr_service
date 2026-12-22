@@ -91,7 +91,7 @@ bool DBDelegate::Delete(const DistributedData::StoreMetaData &metaData)
         // Erase all account variants by matching the "storeId/" prefix.
         std::string prefix = metaData.storeId + "/";
         for (auto it = stores.begin(); it != stores.end();) {
-            if (it->first.size() > prefix.size() && it->first.compare(0, prefix.size(), prefix) == 0) {
+            if (it->first.compare(0, prefix.size(), prefix) == 0) {
                 it = stores.erase(it);
             } else {
                 ++it;
