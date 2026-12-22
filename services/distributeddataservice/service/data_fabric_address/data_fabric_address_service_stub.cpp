@@ -19,9 +19,7 @@
 #include "data_fabric_address_callback.h"
 #include "data_fabric_address_callback_proxy.h"
 #include "data_fabric_address_errors.h"
-#include "data_fabric_address_types_util.h"
 #include "ipc_skeleton.h"
-#include "itypes_util.h"
 #include "log_print.h"
 #include "parameters.h"
 #include "string_ex.h"
@@ -36,6 +34,20 @@ using namespace DistributedData;
 const std::string LOCATION_IN_BACKGROUND = "ohos.permission.LOCATION_IN_BACKGROUND";
 const std::string LOCATION = "ohos.permission.LOCATION";
 const std::string APPROXIMATELY_LOCATION = "ohos.permission.APPROXIMATELY_LOCATION";
+
+namespace {
+int32_t ReadParams(MessageParcel &data, MessageParcel &reply, DataFabricAddressParams &inputParams)
+{
+    int32_t status = INTERNAL_EXCEPTION;
+    if (!inputParams.Unmarshal(data, status)) {
+        ZLOGE("Unmarshal params failed, status:%{public}d", status);
+        reply.WriteInt32(status);
+        return status;
+    }
+    return RUN_OK;
+}
+} // namespace
+
 const DataFabricAddressServiceStub::Handler DataFabricAddressServiceStub::handlers[
     DataFabricAddressCmdCode::DATA_FABRIC_ADDRESS_CMD_MAX] = {
     &DataFabricAddressServiceStub::OnSubscribe,
@@ -69,11 +81,10 @@ int DataFabricAddressServiceStub::OnRemoteRequest(uint32_t code, MessageParcel &
 int32_t DataFabricAddressServiceStub::OnSubscribe(MessageParcel &data, MessageParcel &reply)
 {
     ZLOGI("OnSubscribe enter.");
-    DataFabricAddressParams inputParams;
-    if (!ITypesUtil::Unmarshal(data, inputParams)) {
-        ZLOGE("Unmarshal params failed.");
-        reply.WriteInt32(INTERNAL_EXCEPTION);
-        return INTERNAL_EXCEPTION;
+    DataFabricAddressParams inputParams{};
+    int32_t unmarshalStatus = ReadParams(data, reply, inputParams);
+    if (unmarshalStatus != RUN_OK) {
+        return unmarshalStatus;
     }
 
     sptr<IRemoteObject> callbackRemote = data.ReadRemoteObject();
@@ -103,11 +114,10 @@ int32_t DataFabricAddressServiceStub::OnSubscribe(MessageParcel &data, MessagePa
 int32_t DataFabricAddressServiceStub::OnUnsubscribe(MessageParcel &data, MessageParcel &reply)
 {
     ZLOGI("OnUnsubscribe enter.");
-    DataFabricAddressParams inputParams;
-    if (!ITypesUtil::Unmarshal(data, inputParams)) {
-        ZLOGE("Unmarshal params failed.");
-        reply.WriteInt32(INTERNAL_EXCEPTION);
-        return INTERNAL_EXCEPTION;
+    DataFabricAddressParams inputParams{};
+    int32_t unmarshalStatus = ReadParams(data, reply, inputParams);
+    if (unmarshalStatus != RUN_OK) {
+        return unmarshalStatus;
     }
 
     int32_t status = Unsubscribe(inputParams);

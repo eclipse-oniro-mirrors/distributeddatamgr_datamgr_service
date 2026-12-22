@@ -27,6 +27,7 @@ ohos_unittest("DataFabricAddressServiceTest") {
   module_out_path = module_output_path
 
   include_dirs = [
+    "mocks/samgr",
     "${data_service_path}/service/data_fabric_address",
     "${data_service_path}/service/data_fabric_address/navigation/include",
     "${data_service_path}/service/data_fabric_address/navigation/include/data_collect",
@@ -40,12 +41,15 @@ ohos_unittest("DataFabricAddressServiceTest") {
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_impl.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_stub.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
+    "${data_service_path}/service/data_fabric_address/navigation_subscription_state.cpp",
     "../../mock/access_token_mock.cpp",
     "data_fabric_address_callback_proxy_test.cpp",
     "data_fabric_address_service_impl_test.cpp",
     "data_fabric_address_service_stub_test.cpp",
+    "navigation_subscription_state_test.cpp",
     "fakes/navigation_common_utils_fake.cpp",
     "fakes/navigation_manager_fake.cpp",
+    "mocks/samgr/iservice_registry.cpp",
   ]
 
   configs = [ module_private_config ]
@@ -102,6 +106,7 @@ ohos_unittest("DataFabricAddressLocatorRecoveryTest") {
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_impl.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_service_stub.cpp",
     "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
+    "${data_service_path}/service/data_fabric_address/navigation_subscription_state.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_live_view_monitor.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_passive_location_handler.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/navigation_manager.cpp",
@@ -212,8 +217,56 @@ ohos_unittest("DataFabricAddressNavigationDataCollectTest") {
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_live_view_monitor.cpp",
     "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_passive_location_handler.cpp",
     "data_fabric_address_data_collect_test.cpp",
+
     "fakes/navigation_common_utils_fake.cpp",
     "mocks/location/location_mock.cpp",
+  ]
+
+  configs = [ module_private_config ]
+
+  deps = [
+    "${data_service_path}/framework:distributeddatasvcfwk",
+  ]
+
+  external_deps = [
+    "c_utils:utils",
+    "googletest:gmock_main",
+    "googletest:gtest_main",
+    "hilog:libhilog",
+    "hisysevent:libhisysevent",
+    "ipc:ipc_core",
+    "ipc:ipc_single",
+    "kv_store:datamgr_common",
+  ]
+
+  cflags = [
+    "-Ddlopen=FakeDlopen",
+    "-Ddlsym=FakeDlsym",
+    "-Ddlclose=FakeDlclose",
+    "-Wno-unused-parameter",
+    "-fno-access-control",
+  ]
+}
+
+###############################################################################
+# Data Fabric Address Live View Branch Unit Tests
+###############################################################################
+
+ohos_unittest("DataFabricAddressLiveViewBranchTest") {
+  module_out_path = module_output_path
+
+  include_dirs = [
+    "${data_service_path}/service/data_fabric_address",
+    "${data_service_path}/service/data_fabric_address/navigation/include",
+    "${data_service_path}/service/data_fabric_address/navigation/include/data_collect",
+  ]
+
+  sources = [
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_api_helper.cpp",
+    "${data_service_path}/service/data_fabric_address/data_fabric_address_types.cpp",
+    "${data_service_path}/service/data_fabric_address/navigation/src/data_collect/navigation_live_view_monitor.cpp",
+    "data_fabric_address_live_view_branch_test.cpp",
+    "fakes/navigation_common_utils_fake.cpp",
   ]
 
   configs = [ module_private_config ]
@@ -296,6 +349,7 @@ group("unittests") {
   testonly = true
 
   deps = [
+    ":DataFabricAddressLiveViewBranchTest",
     ":DataFabricAddressLocatorRecoveryTest",
     ":DataFabricAddressNavigationDataCollectTest",
     ":DataFabricAddressNavigationDistanceTest",

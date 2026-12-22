@@ -22,6 +22,7 @@
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_service_impl.h"
 #include "data_fabric_address_test_utils.h"
+#include "executor_pool.h"
 #include "fakes/navigation_mock.h"
 #include "location.h"
 #include "location_mock.h"
@@ -44,6 +45,8 @@ constexpr const char *UNSUBSCRIBE_LIVE_VIEW_SYMBOL = "CUnsubscribeLiveView";
 constexpr int32_t TEST_NOTIFICATION_ID = 1;
 constexpr int64_t TEST_TIMESTAMP = 1000;
 constexpr double TEST_DISTANCE = 1000.0;
+constexpr size_t TEST_EXECUTOR_MAX_THREADS = 2;
+constexpr size_t TEST_EXECUTOR_MIN_THREADS = 1;
 
 int32_t g_fakeSubscribeCount = 0;
 int32_t g_fakeUnsubscribeCount = 0;
@@ -110,6 +113,10 @@ public:
         ResetLiveViewMonitor();
         ResetPassiveLocationHandler();
         ResetFactory();
+        {
+            std::lock_guard<std::mutex> lock(DataFabricAddressServiceImpl::binderInfoMutex_);
+            DataFabricAddressServiceImpl::binderInfo_.executors = nullptr;
+        }
         InitFactory();
         g_fakeSubscribeCount = 0;
         g_fakeUnsubscribeCount = 0;
@@ -120,6 +127,10 @@ public:
         ResetFactory();
         ResetLiveViewMonitor();
         ResetPassiveLocationHandler();
+        {
+            std::lock_guard<std::mutex> lock(DataFabricAddressServiceImpl::binderInfoMutex_);
+            DataFabricAddressServiceImpl::binderInfo_.executors = nullptr;
+        }
     }
 
 protected:
@@ -139,6 +150,8 @@ protected:
         monitor.isSubscribed_.store(false);
         monitor.isUnsubscribing_.store(false);
         monitor.geofenceServiceAlive_.store(false);
+        monitor.ownerGeneration_ = 0;
+        monitor.ownerObserverId_ = 0;
         monitor.observer_ = nullptr;
         monitor.callback_ = nullptr;
         monitor.homePoint_ = { NativePreferences::DEFAULT_INVALID_LAT_VALUE,
@@ -171,6 +184,10 @@ HWTEST_F(DataFabricAddressLocatorRecoveryTest,
     DataFabricAddressTest::SetNowSecondTimestamp(TEST_TIMESTAMP);
 
     auto service = std::make_shared<DataFabricAddressServiceImpl>();
+    auto executors = std::make_shared<ExecutorPool>(TEST_EXECUTOR_MAX_THREADS, TEST_EXECUTOR_MIN_THREADS);
+    DistributedData::FeatureSystem::Feature::BindInfo bindInfo;
+    bindInfo.executors = executors;
+    ASSERT_EQ(service->OnBind(bindInfo), RUN_OK);
     sptr<TestDataFabricAddressCallbackStub> callback = new TestDataFabricAddressCallbackStub();
     NativePreferences::DataFabricAddressParams params = DataFabricAddressTest::MakeCommuteSubscriptionParams(
         DataFabricAddressTest::MakeWgs84HomePoint(), DataFabricAddressTest::MakeWgs84CompanyPoint());

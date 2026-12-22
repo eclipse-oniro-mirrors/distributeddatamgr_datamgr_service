@@ -16,13 +16,13 @@
 #ifndef NAVIGATION_MANAGER_H
 #define NAVIGATION_MANAGER_H
 
-#include <condition_variable>
+#include <cinttypes>
 #include <cstdint>
 #include <mutex>
-#include <vector>
 
 #include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
+#include "navigation_common_utils.h"
 #include "refbase.h"
 
 namespace OHOS {
@@ -32,25 +32,23 @@ class NavigationManager {
 public:
     static NavigationManager &GetInstance();
     // The home/company coordinates are reserved interface parameters: this module currently does not store, persist,
-    // or collect them.
+    // or collect them. generation fences stale subscribe/update/unsubscribe operations of an older owner.
     int32_t SubscribeNavigationManager(const NativePreferences::ActionType& actionType,
         const NativePreferences::LocationPoint &homePoint, const NativePreferences::LocationPoint &companyPoint,
-        const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
-    int32_t UnsubscribeNavigationManager(uint64_t generation);
-    // Releases the collections of the stale entries removed from the cache. The teardown is skipped when
-    // the manager is subscribed by an owner whose generation is not in the removed set.
-    int32_t UnsubscribeStaleCollections(const std::vector<uint64_t>& generations);
-    // Retries a teardown whose cache entry was already removed. It only releases residual dependencies when
-    // the manager is not subscribed, and never tears down an active subscription.
-    int32_t RetryUnsubscribeNavigationManager();
-    // The location client recovers itself, this only reports the active subscription for DFX.
+        const sptr<NativePreferences::IDataFabricAddressCallback> &callback,
+        uint64_t generation = DEFAULT_NAVIGATION_GENERATION);
+    int32_t UnsubscribeNavigationManager(uint64_t expectedGeneration = DEFAULT_NAVIGATION_GENERATION);
+    // Records the desired subscription of the caller so that dependency loss callbacks can report a pending
+    // subscription without blocking on the worker.
+    void SetDesiredSubscription(bool desiredActive, uint64_t generation);
+    // The location client recovers itself, this only reports the active or pending desired subscription for DFX.
     bool OnLocatorRemoved();
     // Geofence has no auto-restart, it is loaded back by the data fabric service; only reports the
-    // active subscription for DFX, never changes the subscription state.
+    // active or pending desired subscription for DFX, never changes the subscription state.
     bool OnGeofenceRemoved();
 private:
-    // mutex_ is held for the state transitions only, the dependencies are called outside of it because they
-    // call their system ability synchronously. A caller which finds a transition in progress waits for it.
+    // The navigation subscription state machine worker serializes the dependency calls, mutex_ only guards the
+    // short state snapshots and is never held while a system ability or data collect dependency is called.
     enum class State {
         NOT_SUBSCRIBED,
         SUBSCRIBING,
@@ -60,28 +58,22 @@ private:
 
     NavigationManager() = default;
     ~NavigationManager() = default;
-    enum class UnsubscribeMode {
-        OWNER,
-        RETRY,
-    };
     int32_t DoSubscribeAction(const NativePreferences::LocationPoint &homePoint,
         const NativePreferences::LocationPoint &companyPoint,
         const sptr<NativePreferences::IDataFabricAddressCallback> &callback, uint64_t generation);
+    int32_t PrepareSubscribeState(const sptr<NativePreferences::IDataFabricAddressCallback> &callback,
+        uint64_t generation, bool &needSubscribe);
     int32_t DoUpdateAction(const NativePreferences::LocationPoint &homePoint,
-        const NativePreferences::LocationPoint &companyPoint);
-    // Waits for a transition in progress to settle, the caller passes its locked mutex_.
-    void WaitForStableState(std::unique_lock<std::mutex> &lock);
-    // Called without mutex_ held, after the dependencies of a transition have been handled.
-    void FinishStateChange(State state);
-    int32_t DoUnsubscribe(const std::vector<uint64_t>& generations, UnsubscribeMode mode);
-    int32_t TearDownDependencies(bool wasSubscribed);
+        const NativePreferences::LocationPoint &companyPoint, uint64_t generation);
+    int32_t DoUnsubscribeAction(uint64_t expectedGeneration, bool &wasSubscribed);
+    int32_t ReportUnsubscribeResult(int32_t passiveRet, int32_t liveViewRet);
+    void FinishSubscribeFailure(uint64_t generation);
 
     std::mutex mutex_;
-    std::condition_variable stateCond_;
     State state_ = State::NOT_SUBSCRIBED;
-    // Generation of the current owner, 0 when not subscribed. A teardown with another generation is
-    // refused while subscribed, so a replaced subscription is not torn down by its previous owner.
-    uint64_t activeGeneration_ = 0;
+    uint64_t generation_ { 0 };
+    bool desiredActive_ { false };
+    uint64_t desiredGeneration_ { 0 };
 };
 } // End of namespace DataFabricAddress
 } // End of namespace OHOS

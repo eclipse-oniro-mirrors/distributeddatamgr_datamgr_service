@@ -18,9 +18,7 @@
 
 #include <cstdint>
 #include <functional>
-#include <vector>
 
-#include "data_fabric_address_callback.h"
 #include "data_fabric_address_types.h"
 
 namespace OHOS {
@@ -31,25 +29,15 @@ void SetSubscribeNavigationManagerResult(int32_t result);
 // The hook runs at the beginning of every SubscribeNavigationManager call, it lets a test observe
 // the state of the caller while the navigation manager is being called.
 void SetSubscribeNavigationManagerHook(std::function<void()> hook);
-void SetUnsubscribeNavigationManagerHook(std::function<void()> hook);
 void SetUnsubscribeNavigationManagerResult(int32_t result);
+void SetUnsubscribeNavigationManagerHook(std::function<void()> hook);
 int32_t GetSubscribeActionCount();
 int32_t GetLastSubscribeAction();
+uint64_t GetLastSubscribeGeneration();
+uint64_t GetLastUnsubscribeGeneration();
 int32_t GetUnsubscribeManagerCallCount();
 void SetLocatorHadSubscription(bool hadSubscription);
 int32_t GetLocatorRemovedCount();
-// The generations passed to the last unsubscription, used by the tests to prove the generation of
-// the removed cache entry reaches the manager instead of only observing the call count.
-uint64_t GetLastUnsubscribeGeneration();
-std::vector<uint64_t> GetLastUnsubscribeGenerations();
-// Whether the last unsubscription was an explicit retry of an already removed cache entry.
-bool GetLastUnsubscribeRetry();
-// The last generation passed to the subscription, used by the tests to prove a repeat subscription
-// reuses the generation of the cached entry.
-uint64_t GetLastSubscribeGeneration();
-// The last callback passed to the subscription, used by the tests to prove a replaced subscription
-// installs the latest callback of the caller.
-sptr<OHOS::NativePreferences::IDataFabricAddressCallback> GetLastSubscribeCallback();
 
 void ResetNavigationCommonUtilsMock();
 void SetGetDistanceResult(bool result, double distance);

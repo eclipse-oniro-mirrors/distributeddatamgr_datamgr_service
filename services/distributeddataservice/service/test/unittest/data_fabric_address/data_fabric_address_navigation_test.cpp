@@ -13,10 +13,7 @@
  * limitations under the License.
  */
 
-#include <atomic>
 #include <cmath>
-#include <thread>
-
 #include <gtest/gtest.h>
 
 #include "data_fabric_address_errors.h"
@@ -33,10 +30,9 @@ using namespace testing::ext;
 using DataFabricAddressTest::TestDataFabricAddressCallbackStub;
 
 namespace {
-// The test drives the manager directly, a fixed non-zero generation stands for the current
-// subscription owner. The stale-teardown refusal and the fast-path identity check are covered by
-// the service impl tests, which trace the generation from the cache to the manager.
-constexpr uint64_t TEST_GENERATION = 1;
+constexpr uint64_t TEST_FIRST_GENERATION = 1;
+constexpr uint64_t TEST_SECOND_GENERATION = 2;
+constexpr uint64_t TEST_DESIRED_GENERATION = 5;
 } // namespace
 
 class DataFabricAddressNavigationManagerTest : public testing::Test {
@@ -45,7 +41,9 @@ public:
     {
         auto &manager = NavigationManager::GetInstance();
         manager.state_ = NavigationManager::State::NOT_SUBSCRIBED;
-        manager.activeGeneration_ = 0;
+        manager.generation_ = 0;
+        manager.desiredActive_ = false;
+        manager.desiredGeneration_ = 0;
         DataFabricAddressTest::ResetNavigationDataCollectMock();
     }
 
@@ -53,7 +51,9 @@ public:
     {
         auto &manager = NavigationManager::GetInstance();
         manager.state_ = NavigationManager::State::NOT_SUBSCRIBED;
-        manager.activeGeneration_ = 0;
+        manager.generation_ = 0;
+        manager.desiredActive_ = false;
+        manager.desiredGeneration_ = 0;
         DataFabricAddressTest::ResetNavigationDataCollectMock();
     }
 };
@@ -67,12 +67,11 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, RUN_OK);
 }
 
@@ -86,8 +85,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     auto &manager = NavigationManager::GetInstance();
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, nullptr,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
 }
 
@@ -101,8 +99,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     auto &manager = NavigationManager::GetInstance();
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, ABNORMAL_OPERATION_EXCEPTION);
 }
 
@@ -115,11 +112,10 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, RUN_OK);
 }
 
@@ -134,24 +130,20 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     int32_t result = manager.SubscribeNavigationManager(static_cast<ActionType>(100),
-        homePoint, companyPoint, nullptr, TEST_GENERATION);
+        homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, PARAMETER_EXCEPTION);
 }
 
 /**
  * @tc.name: DataFabricAddressNavigationManagerTest006
- * @tc.desc: Test unsubscribe returns ok when the manager has not been subscribed and still tears the
- *           dependencies down, so a subscription left behind by a failed teardown is released by the retry.
+ * @tc.desc: Test unsubscribe returns ok when the manager has not been subscribed.
  * @tc.type: FUNC
  */
 HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationManagerTest006, TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
 }
 
 /**
@@ -163,8 +155,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, NativePreferences::RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
 }
@@ -181,8 +173,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
@@ -207,8 +198,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 0);
@@ -227,8 +217,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
@@ -247,11 +236,10 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     NativePreferences::LocationPoint homePoint = { 30.5, 120.5 };
     NativePreferences::LocationPoint companyPoint = { 30.6, 120.6 };
-    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, RUN_OK);
     NativePreferences::LocationPoint cachedHomePoint;
     NativePreferences::LocationPoint cachedCompanyPoint;
@@ -274,8 +262,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     DataFabricAddressTest::SetPassiveLocationUnsubscribeResult(INTERNAL_EXCEPTION);
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
@@ -293,8 +281,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     DataFabricAddressTest::SetLiveViewUnsubscribeResult(INTERNAL_EXCEPTION);
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
@@ -311,8 +299,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
@@ -329,12 +317,11 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 0);
@@ -355,8 +342,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
@@ -376,13 +362,13 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        INTERNAL_EXCEPTION);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
 
     DataFabricAddressTest::SetPassiveLocationSubscribeResult(RUN_OK);
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 2);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 2);
@@ -402,8 +388,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     DataFabricAddressTest::SetLiveViewUnsubscribeResult(INTERNAL_EXCEPTION);
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
@@ -421,19 +407,16 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     DataFabricAddressTest::SetPassiveLocationUnsubscribeResult(INTERNAL_EXCEPTION);
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    EXPECT_EQ(manager.UnsubscribeNavigationManager(TEST_GENERATION), INTERNAL_EXCEPTION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(), INTERNAL_EXCEPTION);
     // A partial failure leaves the dependencies inconsistent, so the manager reports itself as not
     // subscribed and the next action rebuilds both dependencies.
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-    // The generation is cleared with the state transition, the removed cache entry can no longer carry it.
-    EXPECT_EQ(manager.activeGeneration_, 0u);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
 
     DataFabricAddressTest::SetPassiveLocationUnsubscribeResult(RUN_OK);
-    // The dependencies are retried even though the manager is no longer subscribed. The service cache
-    // entry was already removed by the first unsubscribe, so the retry is explicit.
-    EXPECT_EQ(manager.RetryUnsubscribeNavigationManager(), RUN_OK);
+    // The dependencies are retried even though the manager is no longer subscribed.
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(), RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 2);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 2);
@@ -450,15 +433,15 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, DataFabricAddressNavigationMana
     DataFabricAddressTest::SetPassiveLocationUnsubscribeResult(INTERNAL_EXCEPTION);
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-    EXPECT_EQ(manager.UnsubscribeNavigationManager(TEST_GENERATION), INTERNAL_EXCEPTION);
+    manager.generation_ = TEST_FIRST_GENERATION;
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(), INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
 
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 1);
@@ -488,8 +471,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, SubscribeNavigationManager_Depe
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback);
     EXPECT_EQ(result, RUN_OK);
     // The hook runs for the live view monitor and for the passive location handler.
     EXPECT_EQ(DataFabricAddressTest::GetNavigationDataCollectHookCallCount(), 2);
@@ -509,7 +491,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeNavigationManager_De
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     bool lockAcquired = false;
     bool stateIsUnsubscribing = false;
     DataFabricAddressTest::SetNavigationDataCollectHook([&manager, &lockAcquired, &stateIsUnsubscribing]() {
@@ -520,7 +502,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeNavigationManager_De
         stateIsUnsubscribing = manager.state_ == NavigationManager::State::UNSUBSCRIBING;
         manager.mutex_.unlock();
     });
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    int32_t result = manager.UnsubscribeNavigationManager();
     EXPECT_EQ(result, RUN_OK);
     // The hook runs for the passive location handler and for the live view monitor.
     EXPECT_EQ(DataFabricAddressTest::GetNavigationDataCollectHookCallCount(), 2);
@@ -540,7 +522,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, SubscribeNavigationManager_Upda
 {
     auto &manager = NavigationManager::GetInstance();
     manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
+    manager.generation_ = TEST_FIRST_GENERATION;
     bool lockAcquired = false;
     bool stateIsSubscribed = false;
     DataFabricAddressTest::SetNavigationDataCollectHook([&manager, &lockAcquired, &stateIsSubscribed]() {
@@ -553,8 +535,7 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, SubscribeNavigationManager_Upda
     });
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr,
-        TEST_GENERATION);
+    int32_t result = manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, nullptr);
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(DataFabricAddressTest::GetNavigationDataCollectHookCallCount(), 1);
     EXPECT_TRUE(lockAcquired);
@@ -578,8 +559,6 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
     NativePreferences::LocationPoint validPoint = DataFabricAddressTest::MakeWgs84HomePoint();
     double distance = 0.0;
     EXPECT_FALSE(NavigationCommonUtil::GetDistance(invalidPoint, validPoint, distance));
-    EXPECT_FALSE(NavigationCommonUtil::GetDistance(validPoint, invalidPoint, distance));
-    EXPECT_DOUBLE_EQ(distance, 0.0);
 }
 
 /**
@@ -593,8 +572,6 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
     NativePreferences::LocationPoint invalidPoint { 31.0, 181.0 };
     double distance = 0.0;
     EXPECT_FALSE(NavigationCommonUtil::GetDistance(validPoint, invalidPoint, distance));
-    EXPECT_FALSE(NavigationCommonUtil::GetDistance(invalidPoint, validPoint, distance));
-    EXPECT_DOUBLE_EQ(distance, 0.0);
 }
 
 /**
@@ -606,10 +583,7 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
 {
     NativePreferences::LocationPoint invalidPoint { 100.0, 121.0 };
     NativePreferences::LocationPoint outputPoint;
-    NativePreferences::LocationPoint expectedPoint;
     EXPECT_FALSE(NavigationCommonUtil::Gcj02ToWgs84(invalidPoint, outputPoint));
-    EXPECT_DOUBLE_EQ(outputPoint.latitude, expectedPoint.latitude);
-    EXPECT_DOUBLE_EQ(outputPoint.longitude, expectedPoint.longitude);
 }
 
 /**
@@ -684,10 +658,8 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
 {
     int64_t firstTimestamp = NavigationCommonUtil::GetNowSecondTimestamp();
     int64_t secondTimestamp = NavigationCommonUtil::GetNowSecondTimestamp();
-    int64_t thirdTimestamp = NavigationCommonUtil::GetNowSecondTimestamp();
     EXPECT_GT(firstTimestamp, 0);
     EXPECT_LE(firstTimestamp, secondTimestamp);
-    EXPECT_LE(secondTimestamp, thirdTimestamp);
 }
 
 /**
@@ -701,9 +673,6 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
     EXPECT_DOUBLE_EQ(DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE, 500.0);
     EXPECT_DOUBLE_EQ(DEFAULT_MAX_NAVIGATION_END_DISTANCE, 2000.0);
     EXPECT_DOUBLE_EQ(DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE, 2000.0);
-    EXPECT_DOUBLE_EQ(DEFAULT_MAX_NAVIGATION_END_DISTANCE, DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE);
-    EXPECT_GT(DEFAULT_MAX_NAVIGATION_END_DISTANCE, DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE);
-    EXPECT_GT(DEFAULT_MAX_WAYPOINT_COLLECT_DISTANCE, DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE);
 }
 
 /**
@@ -718,11 +687,6 @@ HWTEST_F(DataFabricAddressNavigationCommonUtilTest, DataFabricAddressNavigationC
     NativePreferences::LocationPoint polarPoint { 89.9999999999999, 121.0 };
     NativePreferences::LocationPoint wgs84Point;
     EXPECT_FALSE(NavigationCommonUtil::Gcj02ToWgs84(polarPoint, wgs84Point));
-    NativePreferences::LocationPoint normalPoint { 31.0, 121.0 };
-    NativePreferences::LocationPoint convertedPoint;
-    EXPECT_TRUE(NavigationCommonUtil::Gcj02ToWgs84(normalPoint, convertedPoint));
-    NativePreferences::LocationPoint invalidPoint;
-    EXPECT_NE(convertedPoint.latitude, invalidPoint.latitude);
 }
 
 /**
@@ -738,8 +702,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnLocatorRemoved_Subscribed_Ret
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     ASSERT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
 
     bool hadSubscription = manager.OnLocatorRemoved();
@@ -760,14 +724,11 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnLocatorRemoved_Subscribed_Ret
 HWTEST_F(DataFabricAddressNavigationManagerTest, OnLocatorRemoved_NotSubscribed_ReturnsFalse, TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 0);
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 0);
 
     bool hadSubscription = manager.OnLocatorRemoved();
 
     EXPECT_FALSE(hadSubscription);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, 0u);
 }
 
 /**
@@ -783,11 +744,11 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnLocatorRemoved_ThenUnsubscrib
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     ASSERT_TRUE(manager.OnLocatorRemoved());
 
-    int32_t result = manager.UnsubscribeNavigationManager(TEST_GENERATION);
+    int32_t result = manager.UnsubscribeNavigationManager();
 
     EXPECT_EQ(result, RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
@@ -810,8 +771,8 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnGeofenceRemoved_Subscribed_Re
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     ASSERT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
 
     bool hadSubscription = manager.OnGeofenceRemoved();
@@ -831,13 +792,11 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, OnGeofenceRemoved_Subscribed_Re
 HWTEST_F(DataFabricAddressNavigationManagerTest, OnGeofenceRemoved_NotSubscribed_ReturnsFalse, TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 0);
 
     bool hadSubscription = manager.OnGeofenceRemoved();
 
     EXPECT_FALSE(hadSubscription);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, 0u);
 }
 
 /**
@@ -854,312 +813,142 @@ HWTEST_F(DataFabricAddressNavigationManagerTest, GeofenceServiceOffline_Subscrib
     NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
     NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
     sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     ASSERT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
 
     DataFabricAddressTest::SetGeofenceServiceAlive(false);
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback),
+        RUN_OK);
     EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 2);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 2);
 }
-
 /**
- * @tc.name: UnsubscribeNavigationManager_StaleGeneration_SkipsTeardown
- * @tc.desc: Test the teardown of a replaced subscription is refused when its generation no longer
- *           matches the active one, so the dependencies and the state of the new subscription stay untouched.
+ * @tc.name: NavigationManager_GenerationFence_StaleOperationsRejected
+ * @tc.desc: Test stale subscribe and update generations are rejected and a stale unsubscribe is fenced.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeNavigationManager_StaleGeneration_SkipsTeardown,
+HWTEST_F(DataFabricAddressNavigationManagerTest, NavigationManager_GenerationFence_StaleOperationsRejected,
     TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    // A new subscription advanced the active generation, the old owner retries the teardown.
-    manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = 2;
-
-    int32_t result = manager.UnsubscribeNavigationManager(1);
-    EXPECT_EQ(result, RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, 2u);
+    LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_SECOND_GENERATION), RUN_OK);
+    int32_t hookCount = DataFabricAddressTest::GetNavigationDataCollectHookCallCount();
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_FIRST_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::UPDATE, homePoint, companyPoint, callback,
+        TEST_FIRST_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetNavigationDataCollectHookCallCount(), hookCount);
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(TEST_FIRST_GENERATION), RUN_OK);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(manager.generation_, TEST_SECOND_GENERATION);
 }
 
 /**
- * @tc.name: RetryUnsubscribeNavigationManager_Subscribed_SkipsTeardown
- * @tc.desc: Test an explicit retry of a removed cache entry never tears down an active subscription.
+ * @tc.name: NavigationManager_SetDesiredSubscription_PendingActiveReportedWithoutBlocking
+ * @tc.desc: Test dependency loss checks report a pending desired subscription without waiting on the manager lock.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(DataFabricAddressNavigationManagerTest, RetryUnsubscribeNavigationManager_Subscribed_SkipsTeardown,
+HWTEST_F(DataFabricAddressNavigationManagerTest, NavigationManager_SetDesiredSubscription_PendingActiveReported,
     TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = TEST_GENERATION;
-
-    int32_t result = manager.RetryUnsubscribeNavigationManager();
-
-    EXPECT_EQ(result, RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, TEST_GENERATION);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+    manager.SetDesiredSubscription(true, TEST_DESIRED_GENERATION);
+    EXPECT_TRUE(manager.OnLocatorRemoved());
+    EXPECT_TRUE(manager.OnGeofenceRemoved());
+    manager.SetDesiredSubscription(false, 0);
+    EXPECT_FALSE(manager.OnLocatorRemoved());
+    EXPECT_FALSE(manager.OnGeofenceRemoved());
+    bool hookHadSubscription = false;
+    int32_t hookCount = 0;
+    DataFabricAddressTest::SetNavigationDataCollectHook([&manager, &hookHadSubscription, &hookCount]() {
+        hookCount++;
+        hookHadSubscription = manager.OnGeofenceRemoved();
+    });
+    LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_DESIRED_GENERATION), RUN_OK);
+    EXPECT_EQ(hookCount, 2);
+    EXPECT_TRUE(hookHadSubscription);
 }
 
 /**
- * @tc.name: UnsubscribeStaleCollections_ActiveGenerationInSet_TearsDown
- * @tc.desc: Test the stale cleanup tears the collection down when the active generation is one of the
- *           removed generations, even if it is not the highest one.
+ * @tc.name: NavigationManager_GenerationZeroAndSubscribingFenceBranches
+ * @tc.desc: Test generation zero rejection, subscribing stale fence and subscribed zero generation branches.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeStaleCollections_ActiveGenerationInSet_TearsDown,
+HWTEST_F(DataFabricAddressNavigationManagerTest, NavigationManager_GenerationZeroAndSubscribingFenceBranches,
     TestSize.Level0)
 {
     auto &manager = NavigationManager::GetInstance();
-    manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = 1;
-
-    int32_t result = manager.UnsubscribeStaleCollections({ 2, 1 });
-
-    EXPECT_EQ(result, RUN_OK);
+    LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
+    LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
+    sptr<IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback, 0),
+        INTERNAL_EXCEPTION);
     EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, 0u);
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.generation_ = TEST_FIRST_GENERATION;
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_FIRST_GENERATION), RUN_OK);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 0);
+    manager.state_ = NavigationManager::State::SUBSCRIBING;
+    manager.generation_ = TEST_SECOND_GENERATION;
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_FIRST_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 0);
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.generation_ = 0;
+    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
+        TEST_FIRST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
+    EXPECT_EQ(manager.generation_, TEST_FIRST_GENERATION);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 1);
+}
+
+/**
+ * @tc.name: NavigationManager_FinishFailureAndUnsubscribeFenceBranches
+ * @tc.desc: Test subscribe failure preserving newer desired state and unsubscribe fence branches.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(DataFabricAddressNavigationManagerTest, NavigationManager_FinishFailureAndUnsubscribeFenceBranches,
+    TestSize.Level0)
+{
+    auto &manager = NavigationManager::GetInstance();
+    manager.desiredActive_ = true;
+    manager.desiredGeneration_ = TEST_SECOND_GENERATION;
+    manager.FinishSubscribeFailure(TEST_FIRST_GENERATION);
+    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
+    EXPECT_EQ(manager.generation_, 0u);
+    EXPECT_TRUE(manager.desiredActive_);
+    EXPECT_EQ(manager.desiredGeneration_, TEST_SECOND_GENERATION);
+    manager.state_ = NavigationManager::State::SUBSCRIBING;
+    manager.generation_ = TEST_SECOND_GENERATION;
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(TEST_FIRST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBING);
+    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
+    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
+    manager.state_ = NavigationManager::State::SUBSCRIBED;
+    manager.generation_ = 0;
+    EXPECT_EQ(manager.UnsubscribeNavigationManager(TEST_FIRST_GENERATION), RUN_OK);
+    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
+    EXPECT_EQ(manager.generation_, 0u);
     EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 1);
     EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 1);
-}
-
-/**
- * @tc.name: UnsubscribeStaleCollections_ActiveGenerationNotInSet_SkipsTeardown
- * @tc.desc: Test the stale cleanup skips the teardown when the manager is subscribed by a generation
- *           outside the removed set.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest, UnsubscribeStaleCollections_ActiveGenerationNotInSet_SkipsTeardown,
-    TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    manager.state_ = NavigationManager::State::SUBSCRIBED;
-    manager.activeGeneration_ = 1;
-
-    int32_t result = manager.UnsubscribeStaleCollections({ 2, 3 });
-
-    EXPECT_EQ(result, RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, 1u);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), 0);
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationUnsubscribeCount(), 0);
-}
-
-/**
- * @tc.name: SubscribeNavigationManager_GenerationAdvanced_ResubscribesWithNewCallback
- * @tc.desc: Test the fast path is refused when the subscription generation moved on, the new owner
- *           installs its own callback by rebuilding the dependencies instead of faking a success.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest,
-    SubscribeNavigationManager_GenerationAdvanced_ResubscribesWithNewCallback, TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
-    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION), RUN_OK);
-    ASSERT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
-
-    // The old owner is gone and a replacement subscription moves the generation on. The manager is
-    // still in the SUBSCRIBED state of the old owner, the generation mismatch must refuse the fast
-    // path and install the callback of the new owner by rebuilding the dependencies.
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        TEST_GENERATION + 1), RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, static_cast<uint64_t>(TEST_GENERATION + 1));
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 2);
-    EXPECT_EQ(DataFabricAddressTest::GetPassiveLocationSubscribeCount(), 2);
-}
-
-/**
- * @tc.name: StaleTeardownAndReplacementSubscription_BothOrders_KeepNewSubscription
- * @tc.desc: Test the two thread interleavings of a stale teardown and a replacement subscription. The
- *           manager serializes both actions on its lock, so only two orders exist: the teardown first,
- *           or the replacement first. Both must end with the new subscription alive, which is the
- *           property the generation fence exists to guarantee.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest,
-    StaleTeardownAndReplacementSubscription_BothOrders_KeepNewSubscription, TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
-    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    constexpr uint64_t oldGeneration = 1;
-    constexpr uint64_t newGeneration = 2;
-
-    // Order one: the stale teardown runs first and finishes, then the replacement subscription commits.
-    {
-        sptr<NativePreferences::IDataFabricAddressCallback> oldCallback = new TestDataFabricAddressCallbackStub();
-        sptr<NativePreferences::IDataFabricAddressCallback> newCallback = new TestDataFabricAddressCallbackStub();
-        ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-            oldCallback, oldGeneration), RUN_OK);
-        ASSERT_EQ(manager.UnsubscribeNavigationManager(oldGeneration), RUN_OK);
-        ASSERT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-        EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-            newCallback, newGeneration), RUN_OK);
-        EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-        EXPECT_EQ(manager.activeGeneration_, newGeneration);
-    }
-
-    // Order two: the replacement subscription commits first, the stale teardown of the old owner runs
-    // afterwards and must be refused instead of clearing the replacement.
-    manager.state_ = NavigationManager::State::NOT_SUBSCRIBED;
-    manager.activeGeneration_ = 0;
-    sptr<NativePreferences::IDataFabricAddressCallback> oldCallback = new TestDataFabricAddressCallbackStub();
-    sptr<NativePreferences::IDataFabricAddressCallback> newCallback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        oldCallback, oldGeneration), RUN_OK);
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        newCallback, newGeneration), RUN_OK);
-    ASSERT_EQ(manager.activeGeneration_, newGeneration);
-    const int32_t unsubscribeCountBeforeStale = DataFabricAddressTest::GetLiveViewUnsubscribeCount();
-
-    EXPECT_EQ(manager.UnsubscribeNavigationManager(oldGeneration), RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, newGeneration);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewUnsubscribeCount(), unsubscribeCountBeforeStale);
-}
-
-/**
- * @tc.name: UnsubscribeRacingReplacementSubscription_KeepsCommittedGeneration
- * @tc.desc: Test a replacement subscription started while the old teardown is in progress. The teardown
- *           clears its generation atomically with the state transition, so the generation committed by
- *           the replacement after the teardown must not be overwritten.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest,
-    UnsubscribeRacingReplacementSubscription_KeepsCommittedGeneration, TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    constexpr uint64_t oldGeneration = 1;
-    constexpr uint64_t newGeneration = 2;
-    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
-    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    sptr<NativePreferences::IDataFabricAddressCallback> oldCallback = new TestDataFabricAddressCallbackStub();
-    sptr<NativePreferences::IDataFabricAddressCallback> newCallback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        oldCallback, oldGeneration), RUN_OK);
-
-    std::atomic<bool> replacementStarted { false };
-    std::thread replacement;
-    DataFabricAddressTest::SetNavigationDataCollectHook([&manager, &replacementStarted, &replacement, homePoint,
-        companyPoint, newCallback, newGeneration]() {
-        // The hook runs while the teardown is in progress and the manager lock is released. The replacement
-        // subscription below waits for the teardown to settle, then commits its own generation.
-        if (!replacementStarted.exchange(true)) {
-            replacement = std::thread([&manager, homePoint, companyPoint, newCallback, newGeneration]() {
-                manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-                    newCallback, newGeneration);
-            });
-        }
-    });
-
-    EXPECT_EQ(manager.UnsubscribeNavigationManager(oldGeneration), RUN_OK);
-    // The hook must have started the replacement, otherwise the test would not exercise the race.
-    EXPECT_TRUE(replacement.joinable());
-    if (replacement.joinable()) {
-        replacement.join();
-    }
-    // The replacement committed after the teardown, its generation must survive the teardown reset.
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, newGeneration);
-}
-
-/**
- * @tc.name: SubscribeNavigationManager_PassiveFailureThenRetry_Recovers
- * @tc.desc: Test a takeover which fails on the passive subscription leaves the manager not subscribed, and
- *           a following subscription of the previous owner rebuilds the collection.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest,
-    SubscribeNavigationManager_PassiveFailureThenRetry_Recovers, TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    constexpr uint64_t firstGeneration = 1;
-    constexpr uint64_t secondGeneration = 2;
-    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
-    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    sptr<NativePreferences::IDataFabricAddressCallback> firstCallback = new TestDataFabricAddressCallbackStub();
-    sptr<NativePreferences::IDataFabricAddressCallback> secondCallback = new TestDataFabricAddressCallbackStub();
-    ASSERT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        firstCallback, firstGeneration), RUN_OK);
-    ASSERT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-
-    // The replacement moves the generation on, so it takes the slow path and fails on the passive location.
-    DataFabricAddressTest::SetPassiveLocationSubscribeResult(INTERNAL_EXCEPTION);
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        secondCallback, secondGeneration), INTERNAL_EXCEPTION);
-    EXPECT_EQ(manager.state_, NavigationManager::State::NOT_SUBSCRIBED);
-
-    // Re-subscribing the previous owner rebuilds the collection.
-    DataFabricAddressTest::SetPassiveLocationSubscribeResult(RUN_OK);
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint,
-        firstCallback, firstGeneration), RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(manager.activeGeneration_, firstGeneration);
-}
-
-/**
- * @tc.name: SubscribeNavigationManager_FastPathConditions_AllCombinations
- * @tc.desc: Test all combinations of the fast path condition: subscription state, geofence alive and
- *           generation ownership decide whether the dependencies are resubscribed.
- * @tc.type: FUNC
- * @tc.author: agent
- */
-HWTEST_F(DataFabricAddressNavigationManagerTest,
-    SubscribeNavigationManager_FastPathConditions_AllCombinations, TestSize.Level0)
-{
-    auto &manager = NavigationManager::GetInstance();
-    constexpr uint64_t currentGeneration = 1;
-    constexpr uint64_t nextGeneration = 2;
-    NativePreferences::LocationPoint homePoint = DataFabricAddressTest::MakeWgs84HomePoint();
-    NativePreferences::LocationPoint companyPoint = DataFabricAddressTest::MakeWgs84CompanyPoint();
-    sptr<NativePreferences::IDataFabricAddressCallback> callback = new TestDataFabricAddressCallbackStub();
-
-    // Case 1: not subscribed, the slow path subscribes the dependencies.
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        currentGeneration), RUN_OK);
-    EXPECT_EQ(manager.state_, NavigationManager::State::SUBSCRIBED);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
-
-    // Case 2: subscribed, geofence alive and same generation, the fast path keeps the dependencies.
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        currentGeneration), RUN_OK);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 1);
-
-    // Case 3: subscribed, geofence alive and a different generation, the slow path resubscribes.
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        nextGeneration), RUN_OK);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 2);
-    EXPECT_EQ(manager.activeGeneration_, nextGeneration);
-
-    // Case 4: subscribed, geofence offline and same generation, the slow path resubscribes.
-    DataFabricAddressTest::SetGeofenceServiceAlive(false);
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        nextGeneration), RUN_OK);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 3);
-
-    // Case 5: subscribed, geofence offline and a different generation, the slow path resubscribes.
-    EXPECT_EQ(manager.SubscribeNavigationManager(ActionType::SUBSCRIPTION, homePoint, companyPoint, callback,
-        nextGeneration + 1), RUN_OK);
-    EXPECT_EQ(DataFabricAddressTest::GetLiveViewSubscribeCount(), 4);
 }

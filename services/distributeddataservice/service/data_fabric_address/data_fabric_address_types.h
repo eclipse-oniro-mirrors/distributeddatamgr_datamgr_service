@@ -83,6 +83,7 @@ struct DataFabricAddressParams {
     ReferenceLocationInfo locationInfo;
 
     DATA_FABRIC_ADDRESS_API_EXPORT bool Unmarshal(MessageParcel &parcel);
+    DATA_FABRIC_ADDRESS_API_EXPORT bool Unmarshal(MessageParcel &parcel, int32_t &errorCode);
 
     bool operator<(const DataFabricAddressParams& other) const
     {

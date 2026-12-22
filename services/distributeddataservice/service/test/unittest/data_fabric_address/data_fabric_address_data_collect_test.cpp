@@ -63,6 +63,9 @@ constexpr size_t TRIM_WAYPOINT_COUNT = 100;
 constexpr int64_t STALE_NAVIGATION_SECONDS = 6 * 60 * 60;
 constexpr size_t REPORT_MAX_SIZE = 10240;
 constexpr uint32_t UNKNOWN_TRANSACTION_CODE = 100;
+constexpr uint64_t TEST_INITIAL_GENERATION = 1;
+constexpr uint64_t TEST_OWNER_GENERATION = 2;
+constexpr uint64_t TEST_REPLACEMENT_GENERATION = 3;
 const std::string TARGET_BUNDLE_NAME = "com.example.test";
 const char *GEOFENCE_LIB_NAME = "libgeofence_client.z.so";
 const char *SUBSCRIBE_LIVE_VIEW_SYMBOL = "CSubscribeLiveView";
@@ -188,6 +191,8 @@ protected:
         auto &monitor = NavigationLiveViewMonitor::GetInstance();
         monitor.isSubscribed_.store(false);
         monitor.isUnsubscribing_.store(false);
+        monitor.ownerGeneration_ = 0;
+        monitor.ownerObserverId_ = 0;
         monitor.geofenceServiceAlive_.store(false);
         monitor.observer_ = nullptr;
         monitor.callback_ = nullptr;
@@ -326,7 +331,9 @@ protected:
     {
         auto &monitor = NavigationLiveViewMonitor::GetInstance();
         monitor.observer_ = sptr<LiveViewObserverImpl>(new LiveViewObserverImpl());
+        monitor.ownerObserverId_ = monitor.observer_->GetObserverId();
         monitor.callback_ = callback;
+        monitor.ownerGeneration_ = TEST_INITIAL_GENERATION;
         monitor.isSubscribed_.store(true);
         monitor.UpdateReferenceLocation(MakeHomePoint(), MakeCompanyPoint());
     }
@@ -570,6 +577,7 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     EXPECT_TRUE(monitor.isSubscribed_.load());
     EXPECT_TRUE(monitor.geofenceServiceAlive_.load());
     EXPECT_EQ(g_fakeSubscribeCount, 2);
+    EXPECT_EQ(g_fakeUnsubscribeCount, 0);
     EXPECT_TRUE(monitor.callback_.GetRefPtr() == secondCallback.GetRefPtr());
 }
 
@@ -613,10 +621,12 @@ HWTEST_F(NavigationLiveViewMonitorTest,
 {
     auto &monitor = NavigationLiveViewMonitor::GetInstance();
     monitor.isSubscribed_.store(true);
+    monitor.ownerObserverId_ = TEST_OWNER_GENERATION;
     monitor.observer_ = nullptr;
     int32_t result = monitor.UnsubscribeNavigationLiveView();
     EXPECT_EQ(result, RUN_OK);
     EXPECT_FALSE(monitor.isSubscribed_.load());
+    EXPECT_EQ(monitor.ownerObserverId_, 0u);
     EXPECT_EQ(g_fakeUnsubscribeCount, 0);
 }
 
@@ -635,8 +645,10 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     int32_t result = monitor.UnsubscribeNavigationLiveView();
     EXPECT_EQ(result, RUN_OK);
     EXPECT_FALSE(monitor.isSubscribed_.load());
+    EXPECT_TRUE(monitor.geofenceServiceAlive_.load());
     EXPECT_TRUE(monitor.observer_ == nullptr);
     EXPECT_TRUE(monitor.callback_ == nullptr);
+    EXPECT_EQ(monitor.ownerObserverId_, 0u);
     EXPECT_EQ(monitor.GetHomePoint().latitude, INVALID_REFERENCE_LAT);
     EXPECT_EQ(monitor.GetCompanyPoint().latitude, INVALID_REFERENCE_LAT);
     EXPECT_EQ(monitor.GetHomePoint().longitude, INVALID_REFERENCE_LNG);
@@ -664,7 +676,8 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     EXPECT_EQ(g_fakeUnsubscribeCount, 1);
     EXPECT_FALSE(monitor.isUnsubscribing_.load());
     // The reports resume after the failed unsubscription.
-    monitor.ReportNavigationData(StatusCode::SUCCESS, "resume result");
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "resume result", TEST_INITIAL_GENERATION,
+        monitor.ownerObserverId_);
     EXPECT_EQ(callback->callCount, 1);
 }
 
@@ -744,7 +757,8 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), callback), RUN_OK);
     int32_t reportCountDuringTeardown = -1;
     g_fakeGeofenceHook = [&monitor, &callback, &reportCountDuringTeardown]() {
-        monitor.ReportNavigationData(StatusCode::SUCCESS, "teardown result");
+        monitor.ReportNavigationData(StatusCode::SUCCESS, "teardown result", TEST_INITIAL_GENERATION,
+            monitor.ownerObserverId_);
         reportCountDuringTeardown = callback->callCount;
     };
     EXPECT_EQ(monitor.UnsubscribeNavigationLiveView(), RUN_OK);
@@ -784,7 +798,7 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     auto &monitor = NavigationLiveViewMonitor::GetInstance();
     monitor.callback_ = callback;
     monitor.isSubscribed_.store(false);
-    monitor.ReportNavigationData(StatusCode::SUCCESS, "result");
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "result", TEST_INITIAL_GENERATION, monitor.ownerObserverId_);
     EXPECT_EQ(callback->callCount, 0);
 }
 
@@ -800,7 +814,8 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
     auto &monitor = NavigationLiveViewMonitor::GetInstance();
     ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), callback), RUN_OK);
-    monitor.ReportNavigationData(StatusCode::SUCCESS, "navigation result");
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "navigation result", TEST_INITIAL_GENERATION,
+        monitor.ownerObserverId_);
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastCode, StatusCode::SUCCESS);
     EXPECT_EQ(callback->lastResult, "navigation result");
@@ -818,12 +833,17 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     auto &monitor = NavigationLiveViewMonitor::GetInstance();
     monitor.isSubscribed_.store(true);
     monitor.callback_ = nullptr;
-    monitor.ReportNavigationData(StatusCode::SUCCESS, "ignored result");
+    monitor.ownerGeneration_ = TEST_INITIAL_GENERATION;
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "ignored result", TEST_INITIAL_GENERATION,
+        monitor.ownerObserverId_);
 
     // The monitor keeps working after the report without callback.
     sptr<TestDataFabricAddressCallbackStub> callback = MakeCallbackStub();
+    monitor.observer_ = sptr<LiveViewObserverImpl>(new LiveViewObserverImpl(TEST_INITIAL_GENERATION));
+    monitor.ownerObserverId_ = monitor.observer_->GetObserverId();
     monitor.callback_ = callback;
-    monitor.ReportNavigationData(StatusCode::SUCCESS, "navigation result");
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "navigation result", TEST_INITIAL_GENERATION,
+        monitor.ownerObserverId_);
     EXPECT_EQ(callback->callCount, 1);
     EXPECT_EQ(callback->lastResult, "navigation result");
 }
@@ -2714,4 +2734,146 @@ HWTEST_F(NavigationLiveViewMonitorTest,
     EXPECT_EQ(NavigationLiveViewMonitor::GetInstance().UnsubscribeNavigationLiveView(), RUN_OK);
 
     EXPECT_EQ(GetWaypointCount(), 0u);
+}
+/**
+ * @tc.name: NavigationLiveViewMonitor_Generation_StaleSubscribeRejected
+ * @tc.desc: Test live view subscribe rejects an older generation and accepts a newer replacement generation.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest, NavigationLiveViewMonitor_Generation_StaleSubscribeRejected,
+    TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    auto firstCallback = MakeCallbackStub();
+    auto secondCallback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), firstCallback,
+        TEST_OWNER_GENERATION), RUN_OK);
+    EXPECT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), secondCallback,
+        TEST_INITIAL_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(monitor.ownerGeneration_, TEST_OWNER_GENERATION);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == firstCallback.GetRefPtr());
+    EXPECT_EQ(g_fakeSubscribeCount, 1);
+    EXPECT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), secondCallback,
+        TEST_REPLACEMENT_GENERATION), RUN_OK);
+    EXPECT_EQ(monitor.ownerGeneration_, TEST_REPLACEMENT_GENERATION);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == secondCallback.GetRefPtr());
+    EXPECT_TRUE(monitor.isSubscribed_.load());
+    EXPECT_EQ(g_fakeSubscribeCount, 2);
+    EXPECT_EQ(g_fakeUnsubscribeCount, 1);
+}
+
+/**
+ * @tc.name: NavigationLiveViewMonitor_Generation_ReplaceUnsubscribeFailed
+ * @tc.desc: Test replacing a live view owner stops when the old owner unsubscribe fails.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest, NavigationLiveViewMonitor_Generation_ReplaceUnsubscribeFailed,
+    TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    auto firstCallback = MakeCallbackStub();
+    auto secondCallback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), firstCallback,
+        TEST_OWNER_GENERATION), RUN_OK);
+    ASSERT_EQ(g_fakeSubscribeCount, 1);
+    g_fakeUnsubscribeResult = INTERNAL_EXCEPTION;
+    EXPECT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), secondCallback,
+        TEST_REPLACEMENT_GENERATION), INTERNAL_EXCEPTION);
+    EXPECT_EQ(g_fakeUnsubscribeCount, 1);
+    EXPECT_EQ(g_fakeSubscribeCount, 1);
+    ASSERT_TRUE(monitor.isSubscribed_.load());
+    EXPECT_EQ(monitor.ownerGeneration_, TEST_OWNER_GENERATION);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == firstCallback.GetRefPtr());
+    EXPECT_TRUE(monitor.observer_ != nullptr);
+}
+
+/**
+ * @tc.name: NavigationLiveViewMonitor_Generation_StaleUnsubscribeUpdateReportFenced
+ * @tc.desc: Test stale unsubscribe, update and report generations are fenced from the current owner.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest, NavigationLiveViewMonitor_Generation_StaleUnsubscribeUpdateReportFenced,
+    TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    auto callback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), callback,
+        TEST_OWNER_GENERATION), RUN_OK);
+    EXPECT_EQ(monitor.UnsubscribeNavigationLiveView(TEST_INITIAL_GENERATION), RUN_OK);
+    EXPECT_TRUE(monitor.isSubscribed_.load());
+    EXPECT_EQ(monitor.ownerGeneration_, TEST_OWNER_GENERATION);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == callback.GetRefPtr());
+    LocationPoint newHome = { 32.0, 122.0 };
+    monitor.UpdateReferenceLocation(newHome, MakeCompanyPoint(), TEST_INITIAL_GENERATION);
+    EXPECT_DOUBLE_EQ(monitor.GetHomePoint().latitude, MakeHomePoint().latitude);
+    monitor.UpdateReferenceLocation(newHome, MakeCompanyPoint(), TEST_OWNER_GENERATION);
+    EXPECT_DOUBLE_EQ(monitor.GetHomePoint().latitude, newHome.latitude);
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "stale result", TEST_INITIAL_GENERATION,
+        monitor.ownerObserverId_);
+    EXPECT_EQ(callback->callCount, 0);
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "current result", TEST_OWNER_GENERATION,
+        monitor.ownerObserverId_);
+    EXPECT_EQ(callback->callCount, 1);
+    EXPECT_EQ(callback->lastResult, "current result");
+    EXPECT_EQ(monitor.UnsubscribeNavigationLiveView(TEST_OWNER_GENERATION), RUN_OK);
+    EXPECT_FALSE(monitor.isSubscribed_.load());
+    EXPECT_EQ(monitor.ownerGeneration_, 0u);
+}
+
+/**
+ * @tc.name: NavigationLiveViewMonitor_Generation_StaleObserverAndLateUnsubscribeFenced
+ * @tc.desc: Test a stale observer report is dropped and a late unsubscribe cannot clear the replaced owner.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest, NavigationLiveViewMonitor_Generation_StaleObserverAndLateUnsubscribeFenced,
+    TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    auto callback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), callback,
+        TEST_OWNER_GENERATION), RUN_OK);
+    sptr<LiveViewObserverImpl> oldObserver =
+        sptr<LiveViewObserverImpl>(new LiveViewObserverImpl(TEST_OWNER_GENERATION));
+    EXPECT_NE(oldObserver->GetObserverId(), monitor.ownerObserverId_);
+    monitor.ReportNavigationData(StatusCode::SUCCESS, "stale observer", TEST_OWNER_GENERATION,
+        oldObserver->GetObserverId());
+    EXPECT_EQ(callback->callCount, 0);
+    EXPECT_EQ(monitor.DoUnsubscribeNavigationLiveView(TEST_INITIAL_GENERATION), RUN_OK);
+    EXPECT_EQ(g_fakeUnsubscribeCount, 0);
+    EXPECT_TRUE(monitor.isSubscribed_.load());
+    EXPECT_EQ(monitor.ownerGeneration_, TEST_OWNER_GENERATION);
+    EXPECT_TRUE(monitor.callback_.GetRefPtr() == callback.GetRefPtr());
+    EXPECT_TRUE(monitor.observer_ != nullptr);
+}
+
+/**
+ * @tc.name: NavigationLiveViewMonitor_Generation_ReplacedObserverEndEventDropped
+ * @tc.desc: Test the observer end event carries its own generation so a replaced observer cannot report.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(NavigationLiveViewMonitorTest, NavigationLiveViewMonitor_Generation_ReplacedObserverEndEventDropped,
+    TestSize.Level0)
+{
+    auto &monitor = NavigationLiveViewMonitor::GetInstance();
+    auto firstCallback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), firstCallback,
+        TEST_OWNER_GENERATION), RUN_OK);
+    sptr<LiveViewObserverImpl> oldObserver = monitor.observer_;
+    ASSERT_TRUE(oldObserver != nullptr);
+    auto secondCallback = MakeCallbackStub();
+    ASSERT_EQ(monitor.SubscribeNavigationLiveView(MakeHomePoint(), MakeCompanyPoint(), secondCallback,
+        TEST_REPLACEMENT_GENERATION), RUN_OK);
+    LiveViewEvent endEvent;
+    endEvent.eventType = LiveViewEventType::LIVE_VIEW_END;
+    endEvent.bundleName = TARGET_BUNDLE_NAME;
+    endEvent.notificationId = TEST_NOTIFICATION_ID;
+    endEvent.timestamp = TEST_TIMESTAMP;
+    oldObserver->OnLiveViewChanged(endEvent);
+    EXPECT_EQ(secondCallback->callCount, 0);
+    EXPECT_EQ(firstCallback->callCount, 0);
 }

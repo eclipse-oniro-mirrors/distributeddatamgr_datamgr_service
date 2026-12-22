@@ -16,12 +16,14 @@
 #ifndef NAVIGATION_COMMON_UTILS_H
 #define NAVIGATION_COMMON_UTILS_H
 
+#include <cstdint>
 #include <string>
 
 #include "data_fabric_address_types.h"
 
 namespace OHOS {
 namespace DataFabricAddress {
+constexpr uint64_t DEFAULT_NAVIGATION_GENERATION { 1 };
 // Default distance thresholds of the navigation commute scenario (unit: meter).
 constexpr double DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE = 500.0;
 constexpr double DEFAULT_MAX_NAVIGATION_END_DISTANCE = 2000.0;

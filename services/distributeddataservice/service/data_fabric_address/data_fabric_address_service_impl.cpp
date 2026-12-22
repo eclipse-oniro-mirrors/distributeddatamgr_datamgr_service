@@ -15,12 +15,12 @@
 
 #include "data_fabric_address_service_impl.h"
 
-#include <vector>
+#include <atomic>
+#include <chrono>
 
 #include "data_fabric_address_errors.h"
 #include "data_fabric_address_event_dfx.h"
 #include "data_fabric_address_types.h"
-#include "ipc_skeleton.h"
 #include "iservice_registry.h"
 #include "log_print.h"
 #include "navigation_common_utils.h"
@@ -38,10 +38,32 @@ using namespace DistributedData;
 constexpr size_t NAVIGATION_REFERENCE_POINTS_MAX_COUNT { 2 };
 // Timeout of the blocking load of the geofence service, same as the geofence client's load timeout.
 constexpr int32_t GEOFENCE_LOAD_SA_TIMEOUT_MS { 3000 };
+constexpr int32_t GEOFENCE_LOAD_MAX_ATTEMPTS { 3 };
+constexpr int32_t GEOFENCE_LOAD_RETRY_DELAY_MS { 200 };
+
+namespace {
+std::atomic<uint64_t> g_geofenceLoadToken { 0 };
+
+int32_t ConvertReferencePoint(const LocationInfo &referencePoint, const char *label, LocationPoint &output)
+{
+    output = referencePoint.locationPoint;
+    if (referencePoint.coordinateSystemType != NativePreferences::CoordinateSystemType::GCJ02) {
+        return NativePreferences::RUN_OK;
+    }
+    ZLOGI("The input %{public}s point coordinate system is gcj02.", label);
+    LocationPoint gcj02Point = referencePoint.locationPoint;
+    if (NavigationCommonUtil::Gcj02ToWgs84(gcj02Point, output)) {
+        return NativePreferences::RUN_OK;
+    }
+    ZLOGE("The input %{public}s reference point coordinate transform failed, latitude=%{private}.6f, "
+        "longitude=%{private}.6f", label, gcj02Point.latitude, gcj02Point.longitude);
+    return NativePreferences::INTERNAL_EXCEPTION;
+}
+} // namespace
 
 __attribute__((used)) DataFabricAddressServiceImpl::Factory DataFabricAddressServiceImpl::factory_;
 DataFabricAddressServiceImpl::BindInfo DataFabricAddressServiceImpl::binderInfo_;
-thread_local const IRemoteObject *DataFabricAddressServiceImpl::DeathRecipientGuard::tOperatingObject = nullptr;
+std::mutex DataFabricAddressServiceImpl::binderInfoMutex_;
 
 DataFabricAddressServiceImpl::Factory::Factory()
 {
@@ -60,8 +82,14 @@ DataFabricAddressServiceImpl::Factory::~Factory()
 
 int32_t DataFabricAddressServiceImpl::OnBind(const BindInfo &bindInfo)
 {
-    // Keep the executor pool for the static acts, cached statically, see binderInfo_ in the header.
-    binderInfo_ = bindInfo;
+    // Keep the executor pool for the static acts and the subscription state worker.
+    std::shared_ptr<ExecutorPool> executors;
+    {
+        std::lock_guard<std::mutex> lock(binderInfoMutex_);
+        binderInfo_ = bindInfo;
+        executors = binderInfo_.executors;
+    }
+    state_->SetExecutor(executors);
     return RUN_OK;
 }
 
@@ -86,6 +114,7 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityAd
         }
     } else if (systemAbilityId == MSDP_GEOFENCE_SERVICE_ID) {
         // The geofence service can be loaded back instead of auto-restart, mark it online again.
+        ++g_geofenceLoadToken;
         NavigationLiveViewMonitor::GetInstance().SetGeofenceServiceAlive(true);
         ZLOGI("Geofence service added.");
     }
@@ -98,7 +127,6 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityRe
     ZLOGI("OnSystemAbilityRemoved enter, systemAbilityId=%{public}d", systemAbilityId);
     if (systemAbilityId == LOCATION_LOCATOR_SA_ID) {
         isInited_ = false;
-        // The location client recovers itself, report the active subscription for DFX.
         bool hadSubscription = NavigationManager::GetInstance().OnLocatorRemoved();
         if (hadSubscription) {
             RADAR_REPORT(NOTIFICATION_EVENT, LOCATOR_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
@@ -106,8 +134,7 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityRe
         }
         ZLOGI("Locator dependency removed, hadSubscription:%{public}d", hadSubscription ? 1 : 0);
     } else if (systemAbilityId == MSDP_GEOFENCE_SERVICE_ID) {
-        // 2905 has no auto-restart (sa_profile 2905.json), load it back; the client restores the
-        // subscription itself on load.
+        uint64_t token = ++g_geofenceLoadToken;
         NavigationLiveViewMonitor::GetInstance().SetGeofenceServiceAlive(false);
         bool hadSubscription = NavigationManager::GetInstance().OnGeofenceRemoved();
         if (hadSubscription) {
@@ -119,584 +146,200 @@ int32_t DataFabricAddressServiceImpl::DataFabricAddressStatic::OnSystemAbilityRe
             return RUN_OK;
         }
         // The blocking load runs on the executor pool (OnBind), never on the samgr callback thread.
-        if (binderInfo_.executors == nullptr) {
+        std::shared_ptr<ExecutorPool> executors;
+        {
+            std::lock_guard<std::mutex> lock(binderInfoMutex_);
+            executors = binderInfo_.executors;
+        }
+        if (executors == nullptr) {
             ZLOGW("No executor bound, skip the geofence service load.");
             return RUN_OK;
         }
-        binderInfo_.executors->Execute([]() { LoadGeofenceService(); });
+        executors->Execute([executors, token]() {
+            DataFabricAddressServiceImpl::DataFabricAddressStatic::RunGeofenceLoadAttempt(
+                executors, token, 0);
+        });
     }
     return RUN_OK;
 }
 
-void DataFabricAddressServiceImpl::DataFabricAddressStatic::LoadGeofenceService()
+bool DataFabricAddressServiceImpl::DataFabricAddressStatic::TryLoadGeofenceService()
 {
     auto manager = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
     if (manager == nullptr) {
         ZLOGE("Get system ability manager failed.");
-        RADAR_REPORT(NOTIFICATION_EVENT, GEOFENCE_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
-            GEOFENCE_SA_LOAD_FAILED);
-        return;
+        return false;
     }
-    // Blocking load, the caller is freed by the executor pool.
     auto remoteObject = manager->LoadSystemAbility(MSDP_GEOFENCE_SERVICE_ID, GEOFENCE_LOAD_SA_TIMEOUT_MS);
     if (remoteObject == nullptr) {
         ZLOGE("Load geofence service failed.");
+        return false;
+    }
+    ZLOGI("Load geofence service success.");
+    return true;
+}
+
+bool DataFabricAddressServiceImpl::DataFabricAddressStatic::IsCurrentExecutor(
+    const std::shared_ptr<ExecutorPool> &executors)
+{
+    std::shared_ptr<ExecutorPool> current;
+    {
+        std::lock_guard<std::mutex> lock(binderInfoMutex_);
+        current = binderInfo_.executors;
+    }
+    return current == executors;
+}
+
+bool DataFabricAddressServiceImpl::DataFabricAddressStatic::IsGeofenceLoadAttemptStale(
+    const std::shared_ptr<ExecutorPool> &executors, uint64_t token)
+{
+    return g_geofenceLoadToken.load() != token || !IsCurrentExecutor(executors);
+}
+
+void DataFabricAddressServiceImpl::DataFabricAddressStatic::RunGeofenceLoadAttempt(
+    const std::shared_ptr<ExecutorPool> &executors, uint64_t token, int32_t attempt)
+{
+    if (IsGeofenceLoadAttemptStale(executors, token)) {
+        ZLOGW("Skip stale geofence load attempt, attempt:%{public}d", attempt);
+        return;
+    }
+    if (TryLoadGeofenceService()) {
+        return;
+    }
+    if (IsGeofenceLoadAttemptStale(executors, token)) {
+        return;
+    }
+    int32_t nextAttempt = attempt + 1;
+    if (nextAttempt >= GEOFENCE_LOAD_MAX_ATTEMPTS) {
+        ZLOGE("Load geofence service failed after max attempts:%{public}d", GEOFENCE_LOAD_MAX_ATTEMPTS);
         RADAR_REPORT(NOTIFICATION_EVENT, GEOFENCE_DEPENDENCY_LOST, RES_FAILED, "ERROR_CODE",
             GEOFENCE_SA_LOAD_FAILED);
         return;
     }
-    ZLOGI("Load geofence service success.");
+    ZLOGW("Schedule geofence load retry, attempt:%{public}d", nextAttempt + 1);
+    executors->Schedule(std::chrono::milliseconds(GEOFENCE_LOAD_RETRY_DELAY_MS),
+        [executors, token, nextAttempt]() {
+            DataFabricAddressServiceImpl::DataFabricAddressStatic::RunGeofenceLoadAttempt(
+                executors, token, nextAttempt);
+        });
+}
+
+bool DataFabricAddressServiceImpl::IsValidAction(const NativePreferences::ActionType &actionType) const
+{
+    int32_t actionValue = static_cast<int32_t>(actionType);
+    return actionValue == static_cast<int32_t>(NativePreferences::ActionType::SUBSCRIPTION) ||
+        actionValue == static_cast<int32_t>(NativePreferences::ActionType::UPDATE);
+}
+
+// Maps subscribe failures to RADAR_REPORT error codes only, the client still receives the original status.
+static int32_t MapSubscribeDfxError(NativePreferences::ActionType actionType, int32_t status)
+{
+    if (status == NativePreferences::SUBSCRIBE_EXCEPTION) {
+        return static_cast<int32_t>(ADD_CALLBACK_FAILED);
+    }
+    if (actionType == NativePreferences::ActionType::UPDATE &&
+        status == NativePreferences::ABNORMAL_OPERATION_EXCEPTION) {
+        return static_cast<int32_t>(UPDATE_WITHOUT_SUBSCRIPTION);
+    }
+    return status;
 }
 
 int32_t DataFabricAddressServiceImpl::Subscribe(const DataFabricAddressParams& inputParams,
     sptr<IDataFabricAddressCallback> callback)
 {
     ZLOGI("Service Subscribe enter.");
-    // Serializes the state transition: a concurrent subscribe must not see the entry before the manager
-    // call commits it, and an unsubscribe must not remove it in between.
-    std::lock_guard<std::mutex> callLock(subscribeCallMutex_);
-    PreparedSubscription prepared;
-    {
-        // The lock protects the subscription cache only. The navigation manager is called after it is
-        // released because it subscribes the geofence and locator services synchronously, and the
-        // event reporting is also done outside so that a slow event write never blocks the cache.
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        prepared = PrepareSubscription(inputParams);
-    }
-    ExecutePendingRemovals(prepared.pendingRemovals);
-    if (prepared.status == RUN_OK) {
-        CommitSubscription(inputParams, callback, prepared);
-    }
-    if (prepared.status != RUN_OK) {
-        if (!prepared.cleanupGenerations.empty()) {
-            // The stale subscription was dropped and this request does not replace it, release the collection.
-            ReleaseStaleCollections(prepared.cleanupGenerations);
-        }
+    const NativePreferences::ActionType actionType = inputParams.locationInfo.actionType;
+    if (!IsValidAction(actionType)) {
+        ZLOGE("The subscribe action type is invalid.");
         RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE",
-            prepared.errorCode);
-        return prepared.status;
+            NativePreferences::PARAMETER_EXCEPTION);
+        return NativePreferences::PARAMETER_EXCEPTION;
     }
-
-    ActionType actionType = inputParams.locationInfo.actionType;
-    int32_t status = NavigationManager::GetInstance().SubscribeNavigationManager(
-        actionType, prepared.homePoint, prepared.companyPoint, prepared.callback, prepared.generation);
-    FinishSubscribe(inputParams, prepared, status);
-    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE,
-        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
-    return status;
-}
-
-void DataFabricAddressServiceImpl::CommitSubscription(const DataFabricAddressParams& inputParams,
-    const sptr<IDataFabricAddressCallback>& callback, PreparedSubscription& prepared)
-{
-    uint64_t generation = 0;
-    if (!AddCallback(inputParams, callback, generation)) {
-        prepared.status = INTERNAL_EXCEPTION;
-        prepared.errorCode = ADD_CALLBACK_FAILED;
-        return;
-    }
-    prepared.generation = generation;
-    prepared.callback = callback;
-    // A different callback of the same caller takes over the cached subscription, see AddCallback.
-    prepared.replaced = prepared.hasCachedParams &&
-        prepared.previousCallback.GetRefPtr() != callback.GetRefPtr();
-}
-
-void DataFabricAddressServiceImpl::FinishSubscribe(const DataFabricAddressParams& inputParams,
-    const PreparedSubscription& prepared, int32_t status)
-{
-    if (status != RUN_OK) {
-        bool restored = false;
-        PendingRemovals pendingRemovals;
-        {
-            std::lock_guard<std::mutex> lock(subscribersMutex_);
-            if (prepared.replaced) {
-                restored = RestoreReplacedCallback(inputParams, prepared, pendingRemovals);
-            } else if (!prepared.hasCachedParams) {
-                RollbackCachedSubscription(inputParams, pendingRemovals);
-            }
-        }
-        ExecutePendingRemovals(pendingRemovals);
-        if (restored) {
-            // The failed takeover already stopped the collection, re-subscribe the restored owner. The
-            // manager call runs without the cache lock but still under the call mutex.
-            int32_t restoreStatus = NavigationManager::GetInstance().SubscribeNavigationManager(
-                ActionType::SUBSCRIPTION, prepared.homePoint, prepared.companyPoint, prepared.previousCallback,
-                prepared.previousGeneration);
-            if (restoreStatus != RUN_OK) {
-                ZLOGW("Restore the collection of the previous owner failed, ret:%{public}d", restoreStatus);
-            }
-        }
-        if (!prepared.cleanupGenerations.empty()) {
-            // The failed subscription rolled back its cache entry, the stale entry dropped before it has no owner.
-            ReleaseStaleCollections(prepared.cleanupGenerations);
-        }
-    } else if (prepared.replaced) {
-        PendingRemovals pendingRemovals;
-        {
-            std::lock_guard<std::mutex> lock(subscribersMutex_);
-            RemoveReplacedRecipient(prepared, pendingRemovals);
-        }
-        ExecutePendingRemovals(pendingRemovals);
-    }
-}
-
-DataFabricAddressServiceImpl::PreparedSubscription DataFabricAddressServiceImpl::PrepareSubscription(
-    const DataFabricAddressParams& inputParams)
-{
-    PreparedSubscription prepared;
-    // A lost death notice leaves a stale entry occupying the slot. Clean it before the request checks so
-    // they observe the live state; a rejected request then releases the collection.
-    prepared.cleanupGenerations = RemoveDeadSubscriptions(prepared.pendingRemovals);
-    prepared.status = CheckSubscribeRequest(inputParams, prepared);
-    if (prepared.status != RUN_OK) {
-        return prepared;
-    }
-    // The collectors support a single callback slot, reject a conflicting subscription.
-    if (IsSubscriptionOccupied(inputParams)) {
-        ZLOGE("The subscription is occupied, only one subscriber is supported.");
-        prepared.status = SUBSCRIBE_EXCEPTION;
-        prepared.errorCode = ADD_CALLBACK_FAILED;
-        return prepared;
-    }
-    int32_t ret = ValidateParams(inputParams, prepared.homePoint, prepared.companyPoint);
-    if (ret != RUN_OK) {
-        prepared.status = ret;
-        prepared.errorCode = ret;
-        return prepared;
-    }
-    // Read the pre-existing entry before AddCallback replaces it; a failed manager call restores it.
-    const auto cachedIter = subscribeCacheMap_.find(inputParams);
-    prepared.hasCachedParams = cachedIter != subscribeCacheMap_.end();
-    if (prepared.hasCachedParams) {
-        prepared.previousCallback = cachedIter->second.callback;
-        prepared.previousRecipient = cachedIter->second.cbDeathRecipient;
-        prepared.previousGeneration = cachedIter->second.generation;
-        prepared.previousToken = cachedIter->second.callerFullTokenId;
-    }
-    return prepared;
-}
-
-// Called with subscribersMutex_ held, it only validates the request and never touches the cache.
-int32_t DataFabricAddressServiceImpl::CheckSubscribeRequest(
-    const DataFabricAddressParams& inputParams, PreparedSubscription& prepared)
-{
-    // Out-of-range action never reaches the cache logic, the rejection code is consistent for any caller.
-    const int32_t actionValue = static_cast<int32_t>(inputParams.locationInfo.actionType);
-    if (actionValue != static_cast<int32_t>(ActionType::SUBSCRIPTION) &&
-        actionValue != static_cast<int32_t>(ActionType::UPDATE)) {
-        ZLOGE("The action type must be SUBSCRIPTION or UPDATE.");
-        prepared.errorCode = PARAMETER_EXCEPTION;
-        return PARAMETER_EXCEPTION;
-    }
-    const bool isUpdate = inputParams.locationInfo.actionType == ActionType::UPDATE;
-    if (isUpdate && subscribeCacheMap_.empty()) {
-        ZLOGE("The update action requires an existing subscription.");
-        prepared.errorCode = UPDATE_WITHOUT_SUBSCRIPTION;
-        return ABNORMAL_OPERATION_EXCEPTION;
-    }
-    if (!isUpdate && !factory_.IsInited()) {
+    if (actionType == NativePreferences::ActionType::SUBSCRIPTION && !factory_.IsInited()) {
         ZLOGE("System ability not initialized.");
-        prepared.errorCode = SYSTEM_ABILITY_NOT_INITED;
-        return INTERNAL_EXCEPTION;
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE",
+            SYSTEM_ABILITY_NOT_INITED);
+        return NativePreferences::INTERNAL_EXCEPTION;
     }
-    return RUN_OK;
-}
-
-// Called with subscribersMutex_ held, it returns a fresh non-zero generation.
-uint64_t DataFabricAddressServiceImpl::NextGeneration()
-{
-    uint64_t generation = nextGeneration_++;
-    if (generation == 0) {
-        generation = nextGeneration_++;
+    NativePreferences::LocationPoint homePoint;
+    NativePreferences::LocationPoint companyPoint;
+    int32_t ret = ValidateParams(inputParams, homePoint, companyPoint);
+    if (ret != NativePreferences::RUN_OK) {
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE", ret);
+        return ret;
     }
-    return generation;
-}
-
-void DataFabricAddressServiceImpl::ReleaseStaleCollections(const std::vector<uint64_t>& generations)
-{
-    int32_t cleanupStatus = NavigationManager::GetInstance().UnsubscribeStaleCollections(generations);
-    if (cleanupStatus != RUN_OK) {
-        ZLOGW("Release the collection of the dropped subscription failed, ret:%{public}d", cleanupStatus);
+    int32_t status = actionType == NativePreferences::ActionType::SUBSCRIPTION ?
+        state_->Subscribe(inputParams, homePoint, companyPoint, callback) :
+        state_->Update(inputParams, homePoint, companyPoint);
+    if (status == NativePreferences::RUN_OK) {
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_SUCCESS);
+    } else {
+        int32_t errorCode = MapSubscribeDfxError(actionType, status);
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_SUBSCRIBE, RES_FAILED, "ERROR_CODE", errorCode);
     }
-}
-
-// Called with subscribersMutex_ held, it drops the cache entries whose callback is dead.
-std::vector<uint64_t> DataFabricAddressServiceImpl::RemoveDeadSubscriptions(PendingRemovals& pendingRemovals)
-{
-    std::vector<uint64_t> removedGenerations;
-    for (auto iter = subscribeCacheMap_.begin(); iter != subscribeCacheMap_.end();) {
-        auto &cacheData = iter->second;
-        sptr<IRemoteObject> deadObject { nullptr };
-        if (cacheData.callback != nullptr) {
-            deadObject = cacheData.callback->AsObject();
-        }
-        if (deadObject != nullptr && deadObject->IsObjectDead()) {
-            ZLOGW("The cached callback is dead, clean the stale subscription entry.");
-            sptr<IRemoteObject::DeathRecipient> deadRecipient = cacheData.cbDeathRecipient;
-            uint64_t deadGeneration = cacheData.generation;
-            iter = subscribeCacheMap_.erase(iter);
-            removedGenerations.push_back(deadGeneration);
-            if (deadRecipient != nullptr) {
-                pendingRemovals.emplace_back(deadObject, deadRecipient);
-            }
-            continue;
-        }
-        ++iter;
-    }
-    // The collectors support a single callback slot, so the cache is expected to hold one entry. Only
-    // when no live subscription remains are the removed generations returned for the manager cleanup.
-    return subscribeCacheMap_.empty() ? removedGenerations : std::vector<uint64_t>();
-}
-
-void DataFabricAddressServiceImpl::RollbackCachedSubscription(const DataFabricAddressParams& inputParams,
-    PendingRemovals& pendingRemovals)
-{
-    const auto iter = subscribeCacheMap_.find(inputParams);
-    if (iter == subscribeCacheMap_.end()) {
-        return;
-    }
-    sptr<IRemoteObject> object { nullptr };
-    if (iter->second.callback != nullptr) {
-        object = iter->second.callback->AsObject();
-    }
-    sptr<IRemoteObject::DeathRecipient> deathRecipient = iter->second.cbDeathRecipient;
-    subscribeCacheMap_.erase(iter);
-    if (object != nullptr && deathRecipient != nullptr) {
-        pendingRemovals.emplace_back(object, deathRecipient);
-    }
-    ZLOGW("Roll back the cached subscription of the failed subscribe.");
-}
-
-bool DataFabricAddressServiceImpl::RestoreReplacedCallback(const DataFabricAddressParams& inputParams,
-    const PreparedSubscription& prepared, PendingRemovals& pendingRemovals)
-{
-    const auto iter = subscribeCacheMap_.find(inputParams);
-    if (iter == subscribeCacheMap_.end()) {
-        return false;
-    }
-    sptr<IRemoteObject> object { nullptr };
-    if (iter->second.callback != nullptr) {
-        object = iter->second.callback->AsObject();
-    }
-    if (object != nullptr && iter->second.cbDeathRecipient != nullptr) {
-        // Drop the recipient of the failed replacement, the previous recipient was never removed.
-        pendingRemovals.emplace_back(object, iter->second.cbDeathRecipient);
-    }
-    sptr<IRemoteObject> previousObject { nullptr };
-    if (prepared.previousCallback != nullptr) {
-        previousObject = prepared.previousCallback->AsObject();
-    }
-    if (previousObject == nullptr || previousObject->IsObjectDead()) {
-        // The previous owner died in the replacement window, the entry must not be restored.
-        subscribeCacheMap_.erase(iter);
-        ZLOGW("The previous subscription owner died, drop the entry instead of restoring it.");
-        return false;
-    }
-    iter->second.callback = prepared.previousCallback;
-    iter->second.cbDeathRecipient = prepared.previousRecipient;
-    iter->second.generation = prepared.previousGeneration;
-    iter->second.callerFullTokenId = prepared.previousToken;
-    lastSubscribedToken_ = prepared.previousToken;
-    ZLOGW("Restore the subscription owner replaced by the failed repeated subscription.");
-    return true;
-}
-
-void DataFabricAddressServiceImpl::RemoveReplacedRecipient(const PreparedSubscription& prepared,
-    PendingRemovals& pendingRemovals)
-{
-    sptr<IRemoteObject> previousObject { nullptr };
-    if (prepared.previousCallback != nullptr) {
-        previousObject = prepared.previousCallback->AsObject();
-    }
-    if (previousObject == nullptr || prepared.previousRecipient == nullptr) {
-        return;
-    }
-    pendingRemovals.emplace_back(previousObject, prepared.previousRecipient);
-    ZLOGI("Release the death recipient of the replaced subscription owner.");
-}
-
-bool DataFabricAddressServiceImpl::AddCallback(const DataFabricAddressParams& inputParams,
-    sptr<IDataFabricAddressCallback> callback, uint64_t& generation)
-{
-    ZLOGI("Service AddCallback enter.");
-    if (inputParams.locationInfo.actionType == ActionType::UPDATE) {
-        ZLOGI("The update action do not need to add callback.");
-        generation = 0;
-        return true;
-    }
-    SubscriptionAction action = SubscriptionAction::TAKE_OVER;
-    {
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        const auto cachedIter = subscribeCacheMap_.find(inputParams);
-        if (cachedIter == subscribeCacheMap_.end()) {
-            action = SubscriptionAction::ADD;
-        } else if (cachedIter->second.callback.GetRefPtr() == callback.GetRefPtr()) {
-            ZLOGI("The same callback repeats the subscription, keep the cached entry.");
-            // Reuse the cached generation, otherwise the manager would treat the repeat as a new owner and
-            // refuse the cached subscription teardown.
-            generation = cachedIter->second.generation;
-            return true;
-        }
-    }
-    return RegisterAndCommitCallback(inputParams, callback, action, generation);
-}
-
-bool DataFabricAddressServiceImpl::RegisterAndCommitCallback(const DataFabricAddressParams& inputParams,
-    const sptr<IDataFabricAddressCallback>& callback, SubscriptionAction action, uint64_t& generation)
-{
-    auto object = callback->AsObject();
-    if (object == nullptr) {
-        ZLOGE("The callback remote is null.");
-        return false;
-    }
-    // A dead remote gets no death notice, caching it would occupy the single slot with no cleanup path.
-    if (object->IsObjectDead()) {
-        ZLOGE("The callback remote is already dead.");
-        return false;
-    }
-    sptr<DeathRecipientListener> recipient { nullptr };
-    if (!CreateAndRegisterDeathRecipient(object, recipient)) {
-        return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        if (action == SubscriptionAction::ADD) {
-            if (AddNewSubscription(inputParams, callback, recipient, generation)) {
-                return true;
-            }
-        } else {
-            const auto cachedIter = subscribeCacheMap_.find(inputParams);
-            if (cachedIter != subscribeCacheMap_.end()) {
-                TakeOverCachedSubscription(callback, recipient, cachedIter->second, generation);
-                return true;
-            }
-        }
-    }
-    // The cache changed while the death recipient was registered, the recipient must not leak.
-    UnregisterDeathRecipient(object, recipient);
-    ZLOGE("Failed to cache the subscription.");
-    return false;
-}
-
-bool DataFabricAddressServiceImpl::AddNewSubscription(const DataFabricAddressParams& inputParams,
-    sptr<IDataFabricAddressCallback> callback, const sptr<DeathRecipientListener>& recipient,
-    uint64_t& generation)
-{
-    const uint64_t callerToken = IPCSkeleton::GetCallingFullTokenID();
-    // The fresh generation lets the manager refuse the teardown of a replaced entry.
-    const uint64_t newGeneration = NextGeneration();
-    if (!subscribeCacheMap_.emplace(inputParams, SubscribeCacheData{recipient, callback,
-        callerToken, newGeneration}).second) {
-        ZLOGE("Failed to cache the subscription.");
-        return false;
-    }
-    generation = newGeneration;
-    // Only the last owner may retry the manager tear down after its cache entry was removed.
-    lastSubscribedToken_ = callerToken;
-    ZLOGI("Service AddCallback exit.");
-    return true;
-}
-
-void DataFabricAddressServiceImpl::TakeOverCachedSubscription(sptr<IDataFabricAddressCallback> callback,
-    const sptr<DeathRecipientListener>& recipient, SubscribeCacheData& cacheData, uint64_t& generation)
-{
-    // The new recipient is registered on the new callback's remote, the previous recipient stays on the
-    // previous remote until commit. Production callbacks are distinct proxies, so they never share a
-    // remote; a shared remote would require the proxy to support multiple recipients.
-    cacheData.callback = callback;
-    cacheData.cbDeathRecipient = recipient;
-    cacheData.callerFullTokenId = IPCSkeleton::GetCallingFullTokenID();
-    cacheData.generation = NextGeneration();
-    generation = cacheData.generation;
-    lastSubscribedToken_ = cacheData.callerFullTokenId;
-    ZLOGI("The cached subscription is taken over by the latest callback.");
-}
-
-void DataFabricAddressServiceImpl::ExecutePendingRemovals(const PendingRemovals& pendingRemovals)
-{
-    for (const auto &removal : pendingRemovals) {
-        UnregisterDeathRecipient(removal.first, removal.second);
-    }
-}
-
-bool DataFabricAddressServiceImpl::CreateAndRegisterDeathRecipient(const sptr<IRemoteObject>& object,
-    sptr<DeathRecipientListener>& recipient)
-{
-    recipient = new (std::nothrow) DeathRecipientListener(weak_from_this());
-    if (recipient == nullptr) {
-        ZLOGE("Failed to create cbDeathRecipient.");
-        return false;
-    }
-    // A synchronous obituary may be delivered when the remote died in the check-register window. The entry
-    // is not cached yet, OnRemoteDied ignores it; the liveness re-check below decides whether to commit.
-    if (!RegisterDeathRecipient(object, recipient)) {
-        // Failed registration means OnRemoteDied never runs, committing the cache would leave the slot occupied.
-        ZLOGE("Failed to register the death recipient, the callback remote is dead.");
-        return false;
-    }
-    // The remote may die between the alive check and the registration, do not cache an entry no notice can clean.
-    if (object->IsObjectDead()) {
-        UnregisterDeathRecipient(object, recipient);
-        ZLOGE("The callback remote died before the subscription was committed.");
-        return false;
-    }
-    return true;
-}
-
-bool DataFabricAddressServiceImpl::RegisterDeathRecipient(const sptr<IRemoteObject>& object,
-    const sptr<IRemoteObject::DeathRecipient>& recipient)
-{
-    DeathRecipientGuard guard(object.GetRefPtr());
-    return object->AddDeathRecipient(recipient);
-}
-
-void DataFabricAddressServiceImpl::UnregisterDeathRecipient(const sptr<IRemoteObject>& object,
-    const sptr<IRemoteObject::DeathRecipient>& recipient)
-{
-    DeathRecipientGuard guard(object.GetRefPtr());
-    object->RemoveDeathRecipient(recipient);
-}
-
-bool DataFabricAddressServiceImpl::IsSubscriptionOccupied(const DataFabricAddressParams& inputParams) const
-{
-    if (subscribeCacheMap_.empty()) {
-        // Nothing is cached, the subscription or the update can rebuild the state freely.
-        return false;
-    }
-    const uint64_t callerToken = IPCSkeleton::GetCallingFullTokenID();
-    if (inputParams.locationInfo.actionType == ActionType::UPDATE) {
-        // Points are part of the cache key, so an update with new points is matched by the caller.
-        for (const auto &entry : subscribeCacheMap_) {
-            if (entry.second.callerFullTokenId != callerToken) {
-                ZLOGW("The subscription is owned by another caller.");
-                return true;
-            }
-        }
-        return false;
-    }
-    // A repeated subscription is accepted only for the cached params of the same caller.
-    const auto iter = subscribeCacheMap_.find(inputParams);
-    if (iter != subscribeCacheMap_.end() && iter->second.callerFullTokenId == callerToken) {
-        return false;
-    }
-    ZLOGW("The subscription is occupied, the params or the caller does not match the cached subscription.");
-    return true;
+    return status;
 }
 
 int32_t DataFabricAddressServiceImpl::Unsubscribe(const DataFabricAddressParams& inputParams)
 {
     ZLOGI("Service Unsubscribe enter.");
-    // Serialize with Subscribe so the removal cannot interleave with a subscribe committing the subscription.
-    std::lock_guard<std::mutex> callLock(subscribeCallMutex_);
-    SubscribeCacheData removedEntry;
-    RemovalOutcome outcome = RemovalOutcome::NOT_CACHED;
-    UnsubscribeMode mode = UnsubscribeMode::NORMAL;
-    {
-        std::lock_guard<std::mutex> lock(subscribersMutex_);
-        if (!factory_.IsInited()) {
-            // The locator is not required to tear the subscription down.
-            ZLOGW("Unsubscribe before the locator is inited, tear the subscription down anyway.");
-        }
-        outcome = RemoveCallback(inputParams, removedEntry);
-        if (outcome == RemovalOutcome::NOT_CACHED &&
-            IPCSkeleton::GetCallingFullTokenID() == lastSubscribedToken_) {
-            mode = UnsubscribeMode::RETRY;
-        }
-    }
-    if (outcome == RemovalOutcome::NOT_OWNER) {
-        // The caller does not own the subscription, it must not stop the collection of another caller.
-        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE",
-            REMOVE_CALLBACK_FAILED);
-        return UNSUBSCRIBE_EXCEPTION;
-    }
-    if (outcome == RemovalOutcome::NOT_CACHED) {
-        return HandleMissingSubscription(mode);
-    }
-    ReleaseRemovedCallback(removedEntry);
-    int32_t status = NavigationManager::GetInstance().UnsubscribeNavigationManager(removedEntry.generation);
-    ReportUnsubscribeResult(status);
-    return status;
-}
-
-DataFabricAddressServiceImpl::RemovalOutcome DataFabricAddressServiceImpl::RemoveCallback(
-    const DataFabricAddressParams& inputParams, SubscribeCacheData& removedEntry)
-{
-    ZLOGI("Service RemoveCallback enter.");
-    const auto iter = subscribeCacheMap_.find(inputParams);
-    if (iter == subscribeCacheMap_.end()) {
-        return RemovalOutcome::NOT_CACHED;
-    }
-    if (iter->second.callerFullTokenId != IPCSkeleton::GetCallingFullTokenID()) {
-        ZLOGE("The caller is not the origin subscriber of the params, can not remove the callback.");
-        return RemovalOutcome::NOT_OWNER;
-    }
-    removedEntry = iter->second;
-    subscribeCacheMap_.erase(iter);
-    ZLOGI("Service RemoveCallback exit.");
-    return RemovalOutcome::REMOVED;
-}
-
-int32_t DataFabricAddressServiceImpl::HandleMissingSubscription(UnsubscribeMode mode)
-{
-    if (mode == UnsubscribeMode::NORMAL) {
-        ZLOGW("The inputParams not exist in the subscribeCacheMap_, treat as already unsubscribed.");
+    int32_t status = state_->Unsubscribe(inputParams);
+    if (status == NativePreferences::RUN_OK) {
         RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_SUCCESS);
-        return RUN_OK;
+    } else {
+        // Maps unsubscribe failures to RADAR_REPORT error codes only, the client still receives status.
+        int32_t errorCode = status == NativePreferences::UNSUBSCRIBE_EXCEPTION ?
+            REMOVE_CALLBACK_FAILED : status;
+        RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE", errorCode);
     }
-    ZLOGW("The params are not cached, only the owner retries the tear down.");
-    int32_t status = NavigationManager::GetInstance().RetryUnsubscribeNavigationManager();
-    ReportUnsubscribeResult(status);
     return status;
-}
-
-void DataFabricAddressServiceImpl::ReleaseRemovedCallback(const SubscribeCacheData& removedEntry)
-{
-    sptr<IRemoteObject> object { nullptr };
-    if (removedEntry.callback != nullptr) {
-        object = removedEntry.callback->AsObject();
-    }
-    if (object != nullptr && removedEntry.cbDeathRecipient != nullptr) {
-        UnregisterDeathRecipient(object, removedEntry.cbDeathRecipient);
-    }
-}
-
-void DataFabricAddressServiceImpl::ReportUnsubscribeResult(int32_t status)
-{
-    RADAR_REPORT(CLIENT_REQUEST, DATA_FABRIC_ADDRESS_UNSUBSCRIBE,
-        status == RUN_OK ? RES_SUCCESS : RES_FAILED, "ERROR_CODE", status);
 }
 
 int32_t DataFabricAddressServiceImpl::ValidateParams(const DataFabricAddressParams &inputParams,
     NativePreferences::LocationPoint& homePoint, NativePreferences::LocationPoint& companyPoint)
 {
+    if (!IsValidAction(inputParams.locationInfo.actionType)) {
+        ZLOGE("The action type is invalid.");
+        return NativePreferences::PARAMETER_EXCEPTION;
+    }
     if (inputParams.scenarioType != BusinessScenario::SCENARIO_NAVIGATION_COMMUTE) {
         ZLOGE("The scenario type must be 'SCENARIO_NAVIGATION_COMMUTE' from BusinessScenario enum.");
         return NativePreferences::ABNORMAL_OPERATION_EXCEPTION;
     }
-    // The Unmarshal covers the binder path, the in-process check covers the internal calls.
-    const int32_t actionValue = static_cast<int32_t>(inputParams.locationInfo.actionType);
-    if (actionValue != static_cast<int32_t>(ActionType::SUBSCRIPTION) &&
-        actionValue != static_cast<int32_t>(ActionType::UPDATE)) {
-        ZLOGE("The action type must be SUBSCRIPTION or UPDATE.");
-        return NativePreferences::PARAMETER_EXCEPTION;
-    }
-
-    // The commuting scenario requires only 2 coordinate points
     size_t pointCount = inputParams.locationInfo.points.size();
     if (pointCount != NAVIGATION_REFERENCE_POINTS_MAX_COUNT) {
         ZLOGE("The SCENARIO_NAVIGATION_COMMUTE reference points count must be %{public}zu",
             NAVIGATION_REFERENCE_POINTS_MAX_COUNT);
         return NativePreferences::PARAMETER_EXCEPTION;
     }
-
+    int32_t pointRet = ValidateReferencePoints(inputParams.locationInfo);
+    if (pointRet != NativePreferences::RUN_OK) {
+        return pointRet;
+    }
     int32_t obtainError = ObtainWgs84ReferencePoints(inputParams.locationInfo, homePoint, companyPoint);
     if (obtainError != NativePreferences::RUN_OK) {
         return obtainError;
     }
-
-    // Home-company distance: too short a distance does not support the navigation service.
     return IsSupportedCommuteDistance(homePoint, companyPoint);
+}
+
+int32_t DataFabricAddressServiceImpl::ValidateReferencePoints(const ReferenceLocationInfo &referenceInfo) const
+{
+    for (const auto &point : referenceInfo.points) {
+        int32_t label = static_cast<int32_t>(point.labelType);
+        if (label != static_cast<int32_t>(LabelType::HOME) &&
+            label != static_cast<int32_t>(LabelType::COMPANY)) {
+            ZLOGE("The reference point label type is invalid:%{public}d", label);
+            return NativePreferences::PARAMETER_EXCEPTION;
+        }
+        int32_t coordinate = static_cast<int32_t>(point.coordinateSystemType);
+        if (coordinate != static_cast<int32_t>(CoordinateSystemType::WGS84) &&
+            coordinate != static_cast<int32_t>(CoordinateSystemType::GCJ02)) {
+            ZLOGE("The reference point coordinate system is invalid:%{public}d", coordinate);
+            return NativePreferences::PARAMETER_EXCEPTION;
+        }
+    }
+    return NativePreferences::RUN_OK;
 }
 
 int32_t DataFabricAddressServiceImpl::ObtainWgs84ReferencePoints(const ReferenceLocationInfo &referenceInfo,
@@ -704,17 +347,15 @@ int32_t DataFabricAddressServiceImpl::ObtainWgs84ReferencePoints(const Reference
 {
     ZLOGI("ObtainWgs84ReferencePoints enter.");
     bool hasHomePoint = false;
-    LocationInfo homePointInfo;
     bool hasCompanyPoint = false;
+    LocationInfo homePointInfo;
     LocationInfo companyPointInfo;
-    for (size_t i = 0; i < referenceInfo.points.size(); i++) {
-        LocationInfo locationPointInfo = referenceInfo.points[i];
-        LabelType labelType = locationPointInfo.labelType;
-        if (labelType == LabelType::HOME) {
-            homePointInfo = locationPointInfo;
+    for (const auto &point : referenceInfo.points) {
+        if (point.labelType == LabelType::HOME) {
+            homePointInfo = point;
             hasHomePoint = true;
-        } else if (labelType == LabelType::COMPANY) {
-            companyPointInfo = locationPointInfo;
+        } else if (point.labelType == LabelType::COMPANY) {
+            companyPointInfo = point;
             hasCompanyPoint = true;
         }
     }
@@ -722,120 +363,30 @@ int32_t DataFabricAddressServiceImpl::ObtainWgs84ReferencePoints(const Reference
         ZLOGE("The input reference points are missing home or company location info.");
         return NativePreferences::PARAMETER_EXCEPTION;
     }
-
-    homePoint = homePointInfo.locationPoint;
-    if (homePointInfo.coordinateSystemType == NativePreferences::CoordinateSystemType::GCJ02) {
-        ZLOGI("The input home point coordinate system is gcj02.");
-        NativePreferences::LocationPoint homePointGcj02 = homePointInfo.locationPoint;
-        if (!NavigationCommonUtil::Gcj02ToWgs84(homePointGcj02, homePoint)) {
-            ZLOGE("The input home reference point coordinate system transform failed, the input latitude="
-                "%{private}.6f, longitude=%{private}.6f", homePointGcj02.latitude, homePointGcj02.longitude);
-            return NativePreferences::INTERNAL_EXCEPTION;
-        }
+    int32_t ret = ConvertReferencePoint(homePointInfo, "home", homePoint);
+    if (ret != NativePreferences::RUN_OK) {
+        return ret;
     }
-
-    companyPoint = companyPointInfo.locationPoint;
-    if (companyPointInfo.coordinateSystemType == NativePreferences::CoordinateSystemType::GCJ02) {
-        ZLOGI("The input company point coordinate system is gcj02.");
-        NativePreferences::LocationPoint companyPointGcj02 = companyPointInfo.locationPoint;
-        if (!NavigationCommonUtil::Gcj02ToWgs84(companyPointGcj02, companyPoint)) {
-            ZLOGE("The input company reference point coordinate system transform failed, the input latitude="
-                "%{private}.6f, longitude=%{private}.6f", companyPointGcj02.latitude, companyPointGcj02.longitude);
-            return NativePreferences::INTERNAL_EXCEPTION;
-        }
-    }
-    return NativePreferences::RUN_OK;
+    return ConvertReferencePoint(companyPointInfo, "company", companyPoint);
 }
 
 int32_t DataFabricAddressServiceImpl::IsSupportedCommuteDistance(const NativePreferences::LocationPoint& homePoint,
     const NativePreferences::LocationPoint& companyPoint)
 {
     ZLOGI("IsSupportedCommuteDistance enter.");
-    // The commute scenario requires the home-company distance to be greater than the minimum.
     double distance = 0.0;
     if (!NavigationCommonUtil::GetDistance(homePoint, companyPoint, distance)) {
         ZLOGE("Failed to get distance.");
         return NativePreferences::INTERNAL_EXCEPTION;
     }
-
     double minSupportedDistance = DEFAULT_MIN_SUPPORTED_COMMUTE_DISTANCE;
     if (distance > minSupportedDistance) {
         return NativePreferences::RUN_OK;
     }
-    ZLOGE("The distance between home and the company is too short, this operation is not supported, the input home"
-        " latitude=%{private}.6f, longitude=%{private}.6f, company latitude=%{private}.6f, longitude=%{private}.6f"
-        ", distance=%{private}.2f", homePoint.latitude, homePoint.longitude, companyPoint.latitude,
-        companyPoint.longitude, distance);
+    ZLOGE("The distance between home and the company is too short, the input home latitude=%{private}.6f, "
+        "longitude=%{private}.6f, company latitude=%{private}.6f, longitude=%{private}.6f, distance=%{private}.2f",
+        homePoint.latitude, homePoint.longitude, companyPoint.latitude, companyPoint.longitude, distance);
     return NativePreferences::ABNORMAL_OPERATION_EXCEPTION;
-}
-
-void DataFabricAddressServiceImpl::DeathRecipientListener::OnRemoteDied(const wptr<IRemoteObject> &remote)
-{
-    ZLOGI("Recv death notice.");
-    sptr<IRemoteObject> client = remote.promote();
-    if (client == nullptr) {
-        ZLOGW("The remote promote is null.");
-        return;
-    }
-    if (DataFabricAddressServiceImpl::DeathRecipientGuard::IsOperatingOn(client.GetRefPtr())) {
-        // A synchronous death notice of the registration or removal in progress, the caller owns the state.
-        ZLOGW("The callback remote died during the death recipient operation, skip the cleanup.");
-        return;
-    }
-    auto service = service_.lock();
-    if (service == nullptr) {
-        ZLOGW("The service has been destroyed.");
-        return;
-    }
-    // Serialize with Subscribe/Unsubscribe so the death cleanup cannot interleave with a transition.
-    std::lock_guard<std::mutex> callLock(service->subscribeCallMutex_);
-    std::vector<sptr<IRemoteObject::DeathRecipient>> toRemove;
-    bool needTeardown = false;
-    uint64_t removedGeneration = 0;
-    {
-        std::lock_guard<std::mutex> lock(service->subscribersMutex_);
-        needTeardown = service->RemoveDeadSubscriberEntries(client, toRemove, removedGeneration);
-    }
-    for (auto &deathRecipient : toRemove) {
-        service->UnregisterDeathRecipient(client, deathRecipient);
-    }
-    if (!needTeardown) {
-        return;
-    }
-    // Called outside the cache lock because the manager tears the dependencies down synchronously. The
-    // removed generation lets the manager refuse a teardown which raced with a replacement subscription.
-    int32_t ret = NavigationManager::GetInstance().UnsubscribeNavigationManager(removedGeneration);
-    if (ret != RUN_OK) {
-        ZLOGW("Unsubscribe the navigation manager of the dead subscriber failed, ret:%{public}d", ret);
-    }
-}
-
-// Called with subscribersMutex_ held, it drops the entries of the dead remote.
-bool DataFabricAddressServiceImpl::RemoveDeadSubscriberEntries(const sptr<IRemoteObject>& client,
-    std::vector<sptr<IRemoteObject::DeathRecipient>>& toRemove, uint64_t& removedGeneration)
-{
-    bool ownerRemoved = false;
-    auto iter = subscribeCacheMap_.begin();
-    while (iter != subscribeCacheMap_.end()) {
-        auto &cacheData = iter->second;
-        if (cacheData.callback == nullptr || cacheData.cbDeathRecipient == nullptr) {
-            ZLOGW("The cached callback or cbDeathRecipient is null, remove it from cache map.");
-            iter = subscribeCacheMap_.erase(iter);
-            continue;
-        }
-        if (cacheData.callback->AsObject() == client) {
-            ZLOGI("The callback will be remove.");
-            ownerRemoved = true;
-            toRemove.push_back(cacheData.cbDeathRecipient);
-            removedGeneration = cacheData.generation;
-            iter = subscribeCacheMap_.erase(iter);
-            continue;
-        }
-        ++iter;
-    }
-    // The collection must not outlive its only subscriber, otherwise the passive location and the
-    // live view callbacks keep running while the reports can never be delivered.
-    return ownerRemoved && subscribeCacheMap_.empty();
 }
 } // End of namespace DataFabricAddress
 } // End of namespace OHOS

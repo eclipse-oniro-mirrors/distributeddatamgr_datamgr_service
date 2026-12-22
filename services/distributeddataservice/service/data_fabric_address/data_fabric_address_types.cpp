@@ -15,6 +15,10 @@
 
 #include "data_fabric_address_types.h"
 
+#include <utility>
+
+#include "data_fabric_address_api_helper.h"
+#include "data_fabric_address_errors.h"
 #include "message_parcel.h"
 
 namespace OHOS {
@@ -22,9 +26,37 @@ namespace NativePreferences {
 
 constexpr int32_t POINTS_MAX_COUNT {128};
 
+namespace {
+bool IsValidScenarioValue(int32_t scenarioValue)
+{
+    return scenarioValue == static_cast<int32_t>(BusinessScenario::SCENARIO_NAVIGATION_COMMUTE);
+}
+
+bool IsValidActionValue(int32_t actionValue)
+{
+    return actionValue == static_cast<int32_t>(ActionType::SUBSCRIPTION) ||
+        actionValue == static_cast<int32_t>(ActionType::UPDATE);
+}
+
+bool IsValidLabelValue(int32_t labelValue)
+{
+    return labelValue == static_cast<int32_t>(LabelType::HOME) ||
+        labelValue == static_cast<int32_t>(LabelType::COMPANY);
+}
+
+bool IsValidCoordinateSystemValue(int32_t coordinateSystemValue)
+{
+    return coordinateSystemValue == static_cast<int32_t>(CoordinateSystemType::WGS84) ||
+        coordinateSystemValue == static_cast<int32_t>(CoordinateSystemType::GCJ02);
+}
+} // namespace
+
 bool LocationPoint::Unmarshal(MessageParcel &parcel)
 {
-    return parcel.ReadDouble(latitude) && parcel.ReadDouble(longitude);
+    if (!parcel.ReadDouble(latitude) || !parcel.ReadDouble(longitude)) {
+        return false;
+    }
+    return DataFabricAddressApiHelper::IsValidLatLng(latitude, longitude);
 }
 
 bool LocationInfo::Unmarshal(MessageParcel &parcel)
@@ -32,6 +64,9 @@ bool LocationInfo::Unmarshal(MessageParcel &parcel)
     int32_t labelValue = 0;
     int32_t coordinateSystemValue = 0;
     if (!parcel.ReadInt32(labelValue) || !parcel.ReadInt32(coordinateSystemValue)) {
+        return false;
+    }
+    if (!IsValidLabelValue(labelValue) || !IsValidCoordinateSystemValue(coordinateSystemValue)) {
         return false;
     }
     labelType = static_cast<LabelType>(labelValue);
@@ -46,12 +81,7 @@ bool ReferenceLocationInfo::Unmarshal(MessageParcel &parcel)
     if (!parcel.ReadInt32(actionValue) || !parcel.ReadInt32(pointsCount)) {
         return false;
     }
-    if (pointsCount < 0 || pointsCount > POINTS_MAX_COUNT) {
-        return false;
-    }
-    // An out-of-range action would otherwise be cached and occupy the single subscriber slot.
-    if (actionValue != static_cast<int32_t>(ActionType::SUBSCRIPTION) &&
-        actionValue != static_cast<int32_t>(ActionType::UPDATE)) {
+    if (!IsValidActionValue(actionValue) || pointsCount < 0 || pointsCount > POINTS_MAX_COUNT) {
         return false;
     }
     actionType = static_cast<ActionType>(actionValue);
@@ -68,12 +98,29 @@ bool ReferenceLocationInfo::Unmarshal(MessageParcel &parcel)
 
 bool DataFabricAddressParams::Unmarshal(MessageParcel &parcel)
 {
+    int32_t errorCode = NativePreferences::INTERNAL_EXCEPTION;
+    return Unmarshal(parcel, errorCode);
+}
+
+bool DataFabricAddressParams::Unmarshal(MessageParcel &parcel, int32_t &errorCode)
+{
+    errorCode = NativePreferences::INTERNAL_EXCEPTION;
     int32_t scenarioValue = 0;
     if (!parcel.ReadInt32(scenarioValue)) {
         return false;
     }
+    if (!IsValidScenarioValue(scenarioValue)) {
+        errorCode = NativePreferences::ABNORMAL_OPERATION_EXCEPTION;
+        return false;
+    }
+    ReferenceLocationInfo parsedLocation;
+    if (!parsedLocation.Unmarshal(parcel)) {
+        return false;
+    }
     scenarioType = static_cast<BusinessScenario>(scenarioValue);
-    return locationInfo.Unmarshal(parcel);
+    locationInfo = std::move(parsedLocation);
+    errorCode = NativePreferences::RUN_OK;
+    return true;
 }
 } // End of namespace NativePreferences
 } // End of namespace OHOS

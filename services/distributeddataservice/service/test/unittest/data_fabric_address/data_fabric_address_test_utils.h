@@ -16,48 +16,94 @@
 #ifndef DATA_FABRIC_ADDRESS_TEST_UTILS_H
 #define DATA_FABRIC_ADDRESS_TEST_UTILS_H
 
+#include <new>
 #include <string>
 #include <vector>
 
 #include "data_fabric_address_callback.h"
+#include "iremote_object.h"
 #include "iremote_stub.h"
+#include "message_option.h"
+#include "message_parcel.h"
 
 namespace OHOS {
 namespace DataFabricAddressTest {
 
-// A local IPCObjectStub refuses death recipients, so the service would reject the callback. This remote
-// accepts the death recipient registered by the service.
 class TestCallbackRemote : public IRemoteObject {
 public:
-    explicit TestCallbackRemote(const std::u16string &descriptor) : IRemoteObject(descriptor) {}
+    TestCallbackRemote() : IRemoteObject(NativePreferences::IDataFabricAddressCallback::GetDescriptor()) {}
     ~TestCallbackRemote() override = default;
+
     int32_t GetObjectRefCount() override
     {
         return 0;
     }
-    int SendRequest(uint32_t, MessageParcel &, MessageParcel &, MessageOption &) override
+
+    int SendRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
     {
+        (void)code;
+        (void)data;
+        (void)reply;
+        (void)option;
         return 0;
     }
-    bool AddDeathRecipient(const sptr<DeathRecipient> &) override
+
+    bool IsObjectDead() const override
     {
+        return dead;
+    }
+
+    bool AddDeathRecipient(const sptr<DeathRecipient> &recipient) override
+    {
+        addCount++;
+        lastRecipient = recipient;
+        if (!addResult) {
+            return false;
+        }
+        if (markDeadOnAdd) {
+            dead = true;
+        }
+        recipients.push_back(recipient);
         return true;
     }
-    bool RemoveDeathRecipient(const sptr<DeathRecipient> &) override
+
+    bool RemoveDeathRecipient(const sptr<DeathRecipient> &recipient) override
     {
+        removeCount++;
+        (void)recipient;
         return true;
     }
-    int Dump(int, const std::vector<std::u16string> &) override
+
+    int Dump(int fd, const std::vector<std::u16string> &args) override
     {
+        (void)fd;
+        (void)args;
         return 0;
     }
+
+    void SimulateDeath()
+    {
+        dead = true;
+        if (lastRecipient != nullptr) {
+            wptr<IRemoteObject> weakObject = sptr<IRemoteObject>(this);
+            lastRecipient->OnRemoteDied(weakObject);
+        }
+    }
+
+    bool addResult { true };
+    bool markDeadOnAdd { false };
+    bool dead { false };
+    int32_t addCount { 0 };
+    int32_t removeCount { 0 };
+    sptr<DeathRecipient> lastRecipient { nullptr };
+    std::vector<sptr<DeathRecipient>> recipients;
 };
 
 class TestDataFabricAddressCallbackStub : public IRemoteStub<NativePreferences::IDataFabricAddressCallback> {
 public:
     TestDataFabricAddressCallbackStub()
-        : stableObject_(new TestCallbackRemote(NativePreferences::IDataFabricAddressCallback::GetDescriptor()))
     {
+        remote_ = sptr<TestCallbackRemote>(new (std::nothrow) TestCallbackRemote());
     }
 
     void OnDataFabricAddressChanged(const NativePreferences::DataProcessingResponse &response) override
@@ -69,7 +115,12 @@ public:
 
     sptr<IRemoteObject> AsObject() override
     {
-        return stableObject_;
+        return remote_;
+    }
+
+    TestCallbackRemote *GetTestRemote() const
+    {
+        return remote_.GetRefPtr();
     }
 
     NativePreferences::StatusCode lastCode = NativePreferences::StatusCode::FAILURE;
@@ -77,7 +128,7 @@ public:
     int32_t callCount = 0;
 
 private:
-    sptr<IRemoteObject> stableObject_;
+    sptr<TestCallbackRemote> remote_ { nullptr };
 };
 
 inline NativePreferences::DataFabricAddressParams MakeCommuteSubscriptionParams(
