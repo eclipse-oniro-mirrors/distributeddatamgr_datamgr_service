@@ -368,7 +368,11 @@ Status RuntimeStore::Sync(const std::vector<std::string> &devices)
         return E_INVALID_PARAMETERS;
     }
     std::vector<std::string> syncDevices = DmAdapter::ToUUID(devices);
-    auto onComplete = [this](const std::map<std::string, DBStatus> &devsSyncStatus) {
+    auto onComplete = [weak = weak_from_this()](const std::map<std::string, DBStatus> &devsSyncStatus) {
+        auto store = weak.lock();
+        if (store == nullptr) {
+            return;
+        }
         DBStatus dbStatus = DBStatus::OK;
         for (const auto &[originDeviceId, status] : devsSyncStatus) {  // only one device.
             if (status != DBStatus::OK) {
@@ -384,7 +388,7 @@ Status RuntimeStore::Sync(const std::vector<std::string> &devices)
                 BizScene::SYNC_DATA, SyncDataStage::SYNC_END, StageRes::SUCCESS, BizState::DFX_END);
         }
 
-        ZLOGI("sync complete, %{public}s, status:%{public}d.", Anonymous::Change(storeId_).c_str(), dbStatus);
+        ZLOGI("sync complete, %{public}s, status:%{public}d.", Anonymous::Change(store->storeId_).c_str(), dbStatus);
     };
     DBStatus status = kvStore_->Sync(syncDevices, SyncMode::SYNC_MODE_PULL_ONLY, onComplete);
     if (status != DBStatus::OK) {
@@ -408,8 +412,10 @@ Status RuntimeStore::Sync(const std::vector<std::string> &devices, ProcessCallba
         std::string deviceName = DmAdapter::GetInstance().GetDeviceInfo(device).deviceName;
         deviceNameMap.emplace(deviceUuid, deviceName);
     }
-    auto progressCallback = [this, callback, deviceNameMap](const DevSyncProcessMap &processMap) {
-        this->NotifySyncProcss(processMap, callback, deviceNameMap);
+    auto progressCallback = [weak = weak_from_this(), callback, deviceNameMap](const DevSyncProcessMap &processMap) {
+        if (auto store = weak.lock()) {
+            store->NotifySyncProcss(processMap, callback, deviceNameMap);
+        }
     };
 
     DistributedDB::DeviceSyncOption option;
@@ -518,10 +524,8 @@ bool RuntimeStore::Init()
         }
         return false;
     }
-    auto release = [this](KvStoreNbDelegate *delegate) {
-        ZLOGI("Release runtime kvStore, db is corrupted: %{public}d.", isCorrupted_);
-        ReleaseStore(delegate);
-    };
+    auto release = [manager = delegateManager_, storeId = storeId_, corrupted = isCorrupted_](
+                       KvStoreNbDelegate *db) { ReleaseStore(db, manager, storeId, corrupted->load()); };
     kvStore_ = std::shared_ptr<KvStoreNbDelegate>(delegate, release);
     uint32_t pragmData = 16 * 1024 * 1024;
     PragmaData input = static_cast<PragmaData>(&pragmData);
@@ -614,18 +618,20 @@ bool RuntimeStore::SaveMetaData()
     return true;
 }
 
-void RuntimeStore::ReleaseStore(DistributedDB::KvStoreNbDelegate *delegate)
+void RuntimeStore::ReleaseStore(DistributedDB::KvStoreNbDelegate *delegate,
+    const std::shared_ptr<DistributedDB::KvStoreDelegateManager> &manager, const std::string &storeId, bool corrupted)
 {
+    ZLOGI("Release runtime kvStore, db is corrupted: %{public}d.", corrupted);
     if (delegate == nullptr) {
         return;
     }
-    auto retStatus = delegateManager_->CloseKvStore(delegate);
+    auto retStatus = manager->CloseKvStore(delegate);
     if (retStatus != DBStatus::OK) {
         ZLOGE("CloseKvStore fail, status: %{public}d.", static_cast<int>(retStatus));
         return;
     }
-    if (isCorrupted_) {
-        retStatus = delegateManager_->DeleteKvStore(storeId_);
+    if (corrupted) {
+        retStatus = manager->DeleteKvStore(storeId);
         if (retStatus != DBStatus::OK) {
             ZLOGE("DeleteKvStore fail, status: %{public}d.", static_cast<int>(retStatus));
         }
@@ -680,7 +686,7 @@ Status RuntimeStore::MarkWhenCorrupted(DistributedDB::DBStatus status)
 {
     if (status == INVALID_PASSWD_OR_CORRUPTED_DB) {
         ZLOGE("Kv database corrupted");
-        isCorrupted_ = true;
+        isCorrupted_->store(true);
         return E_DB_CORRUPTED;
     }
     return E_DB_ERROR;
@@ -747,7 +753,11 @@ Status RuntimeStore::PushSync(const std::vector<std::string> &devices)
         ZLOGE("DeviceId is empty, no need push delay data.");
         return E_INVALID_PARAMETERS;
     }
-    auto onComplete = [this](const std::map<std::string, DBStatus> &devsSyncStatus) {
+    auto onComplete = [weak = weak_from_this()](const std::map<std::string, DBStatus> &devsSyncStatus) {
+        auto store = weak.lock();
+        if (store == nullptr) {
+            return;
+        }
         int successCount = 0;
         for (const auto &[originDeviceId, status] : devsSyncStatus) {  // only one device.
             if (status != DBStatus::OK) {
