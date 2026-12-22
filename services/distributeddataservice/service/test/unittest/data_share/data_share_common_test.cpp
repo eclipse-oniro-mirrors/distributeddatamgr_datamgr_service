@@ -972,4 +972,33 @@ HWTEST_F(DataShareCommonTest, DBDelegateDeleteEncryptStore, TestSize.Level1)
 
     EXPECT_FALSE(DBDelegate::storesEncrypt_.Find(testTokenId).first);
 }
+
+/**
+ * @tc.name: DBDelegateDeleteNoVariantsLoopSkipped
+ * @tc.desc: Delete with only bare storeId (no account variants) → loop body never executes → returns false
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Insert only storeId (no storeId/N variants) into stores_
+ *   2. Call DBDelegate::Delete → bare erase empties stores → loop skipped → returns false
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareCommonTest, DBDelegateDeleteNoVariantsLoopSkipped, TestSize.Level1)
+{
+    constexpr uint32_t testTokenId = 99994;
+    DistributedData::StoreMetaData meta;
+    meta.tokenId = testTokenId;
+    meta.storeId = "bare_only_store";
+    meta.isEncrypt = false;
+
+    auto cachedStore = std::make_shared<RdbDelegate>();
+    DBDelegate::stores_.Compute(testTokenId,
+        [&meta, &cachedStore](auto &, std::map<std::string, std::shared_ptr<DBDelegate::Entity>> &stores) {
+            stores[meta.storeId] = std::make_shared<DBDelegate::Entity>(cachedStore, meta);
+            return true;
+        });
+
+    EXPECT_FALSE(DBDelegate::Delete(meta));
+
+    EXPECT_FALSE(DBDelegate::stores_.Find(testTokenId).first);
+}
 } // namespace OHOS::Test
