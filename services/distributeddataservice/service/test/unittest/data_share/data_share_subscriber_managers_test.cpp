@@ -860,27 +860,6 @@ HWTEST_F(DataShareSubscriberManagersTest, EmitPublishedDataWithCache, TestSize.L
 }
 
 /**
- * @tc.name: EmitWithUserIdMetaDataNoObserver
- * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with no matching observers → early return
- * @tc.type: FUNC
- * @tc.step:
- *   1. Call Emit with proxy URI, no observers in rdbCache_ for that URI
- *   2. Verify hasObserver stays false → early return without crash
- * @tc.author: agent
- */
-HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataNoObserver, TestSize.Level1)
-{
-    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataNoObserver start");
-    RdbSubscriberManager::GetInstance().Clear();
-    DistributedData::StoreMetaData metaData;
-    metaData.tokenId = 0;
-    metaData.dataDir = "rdbPath";
-    // proxy URI, no matching observers → hasObserver false → early return
-    RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
-    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataNoObserver end");
-}
-
-/**
  * @tc.name: EmitWithUserIdMetaDataHasObserver
  * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with matching observers → Notify called with accountId
  * @tc.type: FUNC
@@ -918,20 +897,26 @@ HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataHasObserver, Tes
 
 /**
  * @tc.name: EmitWithUserIdMetaDataUriMismatch
- * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with observers for a different URI → ForEach lambda
- *           called but key.uri != uri → skip, hasObserver stays false → early return
+ * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with empty cache and with observers for a different URI
+ *           → ForEach not called or key.uri != uri → skip, hasObserver stays false → early return
  * @tc.type: FUNC
  * @tc.step:
- *   1. Add an observer to rdbCache_ with proxy URI "datashareproxy://com.other/test"
- *   2. Call Emit with a different proxy URI (DATA_SHARE_SUBSCRIBE_TEST_URI)
- *   3. ForEach iterates the mismatched entry → key.uri != uri → skip → hasObserver false → early return
+ *   1. Empty cache: call Emit with proxy URI → ForEach not called, hasObserver false → early return
+ *   2. Add observer under a different proxy URI
+ *   3. Call Emit with DATA_SHARE_SUBSCRIBE_TEST_URI → ForEach called, key.uri != uri → skip → early return
+ *   4. Verify observer count unchanged (Emit did not modify cache)
  * @tc.author: agent
  */
 HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataUriMismatch, TestSize.Level1)
 {
     ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataUriMismatch start");
     RdbSubscriberManager::GetInstance().Clear();
-    // Add observer under a different proxy URI
+    DistributedData::StoreMetaData metaData;
+    metaData.tokenId = 0;
+    metaData.dataDir = "rdbPath";
+
+    RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
+
     std::string otherUri = "datashareproxy://com.other.mismatch/test";
     auto context = std::make_shared<Context>(otherUri);
     context->visitedUserId = USER_TEST;
@@ -944,11 +929,9 @@ HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataUriMismatch, Tes
     auto result = RdbSubscriberManager::GetInstance().Add(key, observer, context, executorPool);
     EXPECT_EQ(result, DataShare::E_OK);
 
-    // Emit with a different proxy URI → ForEach finds the mismatched entry but key.uri != uri → skip
-    DistributedData::StoreMetaData metaData;
-    metaData.tokenId = 0;
-    metaData.dataDir = "rdbPath";
     RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
+
+    EXPECT_EQ(RdbSubscriberManager::GetInstance().GetEnableObserverCount(key), 1);
 
     RdbSubscriberManager::GetInstance().Clear();
     ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataUriMismatch end");
