@@ -70,11 +70,6 @@ void UnsubscribeFuzz(FuzzedDataProvider &fdp)
     auto *monitor = ThermalStateMonitor::GetInstance();
     std::string name = ConsumeNameFromPool(fdp);
     monitor->Unsubscribe(name);
-}
-
-void GetSnapshotFuzz(FuzzedDataProvider &fdp)
-{
-    auto *monitor = ThermalStateMonitor::GetInstance();
     (void)monitor->GetSnapshot();
 }
 } // namespace OHOS
@@ -95,7 +90,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             OHOS::UnsubscribeFuzz(fdp);
             break;
         default:
-            OHOS::GetSnapshotFuzz(fdp);
             break;
     }
     return 0;
