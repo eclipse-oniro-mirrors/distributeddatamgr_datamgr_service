@@ -50,6 +50,42 @@ public:
     void TearDown() {};
 };
 
+class DeferredSyncDelegate : public DistributedDB::KvStoreNbDelegateCorruptionMock {
+public:
+    using KvStoreNbDelegateCorruptionMock::Sync;
+    DistributedDB::DBStatus Sync(const DistributedDB::DeviceSyncOption &option,
+        const DistributedDB::DeviceSyncProcessCallback &onProcess) override
+    {
+        callback = onProcess;
+        return DistributedDB::DBStatus::OK;
+    }
+
+    DistributedDB::DeviceSyncProcessCallback callback;
+};
+
+/**
+ * @tc.name: Sync_StoreReleased_IgnoresLateProgress
+ * @tc.desc: A pending delegate callback must not keep the store alive or deliver progress after release.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Sync_StoreReleased_IgnoresLateProgress, TestSize.Level1)
+{
+    auto delegate = std::make_shared<DeferredSyncDelegate>();
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    store->kvStore_ = delegate;
+    std::weak_ptr<RuntimeStore> weak = store;
+    int calls = 0;
+    ASSERT_EQ(store->Sync({ "device" }, [&calls](AsyncProcessInfo &) { ++calls; }), E_OK);
+    ASSERT_NE(delegate->callback, nullptr);
+    delegate->callback({});
+    EXPECT_EQ(calls, 1);
+    store.reset();
+    EXPECT_TRUE(weak.expired());
+    delegate->callback({});
+    EXPECT_EQ(calls, 1);
+}
+
 static void GrantPermissionNative()
 {
     const char **perms = new const char *[3];
