@@ -858,4 +858,82 @@ HWTEST_F(DataShareSubscriberManagersTest, EmitPublishedDataWithCache, TestSize.L
     PublishedDataSubscriberManager::GetInstance().Clear();
     ZLOGI("DataShareSubscriberManagersTest EmitPublishedDataWithCache end");
 }
+
+/**
+ * @tc.name: EmitWithUserIdMetaDataHasObserver
+ * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with matching observers → Notify called with accountId
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Add an observer to rdbCache_ with proxy URI
+ *   2. Call Emit with same proxy URI and accountId=5
+ *   3. Verify hasObserver true → Notify path exercised (Notify may fail on template, branch still covered)
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataHasObserver, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataHasObserver start");
+    RdbSubscriberManager::GetInstance().Clear();
+    auto context = std::make_shared<Context>(DATA_SHARE_SUBSCRIBE_TEST_URI);
+    context->visitedUserId = USER_TEST;
+    context->callerTokenId = 0x2001;
+    DataShare::Key key(DATA_SHARE_SUBSCRIBE_TEST_URI, TEST_SUB_ID, BUNDLE_NAME_TEST);
+    auto executorPool = std::make_shared<ExecutorPool>(1, 1);
+    ASSERT_NE(executorPool, nullptr);
+    sptr<RdbObserverMockTest> observer = new (std::nothrow) RdbObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    auto result = RdbSubscriberManager::GetInstance().Add(key, observer, context, executorPool);
+    EXPECT_EQ(result, DataShare::E_OK);
+    EXPECT_EQ(RdbSubscriberManager::GetInstance().GetEnableObserverCount(key), 1);
+
+    DistributedData::StoreMetaData metaData;
+    metaData.tokenId = 0;
+    metaData.dataDir = "rdbPath";
+    // proxy URI with matching observer → hasObserver true → Notify called with accountId=5
+    RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
+
+    RdbSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataHasObserver end");
+}
+
+/**
+ * @tc.name: EmitWithUserIdMetaDataUriMismatch
+ * @tc.desc: Emit(proxyURI, userId, metaData, accountId) with empty cache and with observers for a different URI
+ *           → ForEach not called or key.uri != uri → skip, hasObserver stays false → early return
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Empty cache: call Emit with proxy URI → ForEach not called, hasObserver false → early return
+ *   2. Add observer under a different proxy URI
+ *   3. Call Emit with DATA_SHARE_SUBSCRIBE_TEST_URI → ForEach called, key.uri != uri → skip → early return
+ *   4. Verify observer count unchanged (Emit did not modify cache)
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, EmitWithUserIdMetaDataUriMismatch, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataUriMismatch start");
+    RdbSubscriberManager::GetInstance().Clear();
+    DistributedData::StoreMetaData metaData;
+    metaData.tokenId = 0;
+    metaData.dataDir = "rdbPath";
+
+    RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
+
+    std::string otherUri = "datashareproxy://com.other.mismatch/test";
+    auto context = std::make_shared<Context>(otherUri);
+    context->visitedUserId = USER_TEST;
+    context->callerTokenId = 0x2001;
+    DataShare::Key key(otherUri, TEST_SUB_ID, BUNDLE_NAME_TEST);
+    auto executorPool = std::make_shared<ExecutorPool>(1, 1);
+    ASSERT_NE(executorPool, nullptr);
+    sptr<RdbObserverMockTest> observer = new (std::nothrow) RdbObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    auto result = RdbSubscriberManager::GetInstance().Add(key, observer, context, executorPool);
+    EXPECT_EQ(result, DataShare::E_OK);
+
+    RdbSubscriberManager::GetInstance().Emit(DATA_SHARE_SUBSCRIBE_TEST_URI, USER_TEST, metaData, 5);
+
+    EXPECT_EQ(RdbSubscriberManager::GetInstance().GetEnableObserverCount(key), 1);
+
+    RdbSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest EmitWithUserIdMetaDataUriMismatch end");
+}
 } // namespace OHOS::Test

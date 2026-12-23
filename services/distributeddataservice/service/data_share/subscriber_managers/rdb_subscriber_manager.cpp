@@ -151,7 +151,7 @@ int RdbSubscriberManager::Add(const Key &key, const sptr<IDataProxyRdbObserver> 
                 return;
             }
             DistributedData::StoreMetaData metaData = RdbSubscriberManager::GenMetaDataFromContext(context);
-            Notify(key, context->visitedUserId, node, metaData);
+            Notify(key, context->visitedUserId, node, metaData, context->accountId);
             if (isFirstSubscribe) {
                 SchedulerManager::GetInstance().Execute(key, context->visitedUserId, metaData);
             }
@@ -257,7 +257,7 @@ int RdbSubscriberManager::Enable(const Key &key, std::shared_ptr<Context> contex
         return true;
     });
     if (!observers.empty()) {
-        Notify(key, context->visitedUserId, observers, metaData);
+        Notify(key, context->visitedUserId, observers, metaData, context->accountId);
     }
     if (isChanged) {
         SchedulerManager::GetInstance().Enable(key, context->visitedUserId, metaData);
@@ -298,14 +298,14 @@ void RdbSubscriberManager::Emit(const std::string &uri, std::shared_ptr<Context>
         return false;
     });
     for (const auto &observers : obsMap) {
-        Notify(observers.first, context->visitedUserId, observers.second, metaData);
+        Notify(observers.first, context->visitedUserId, observers.second, metaData, context->accountId);
     }
     SchedulerManager::GetInstance().Execute(
         uri, context->visitedUserId, metaData);
 }
 
 void RdbSubscriberManager::Emit(const std::string &uri, int32_t userId,
-    DistributedData::StoreMetaData &metaData)
+    DistributedData::StoreMetaData &metaData, int32_t accountId)
 {
     if (!URIUtils::IsDataProxyURI(uri)) {
         return;
@@ -326,7 +326,7 @@ void RdbSubscriberManager::Emit(const std::string &uri, int32_t userId,
         return;
     }
     for (const auto &observers : obsMap) {
-        Notify(observers.first, userId, observers.second, metaData);
+        Notify(observers.first, userId, observers.second, metaData, accountId);
     }
     SchedulerManager::GetInstance().Execute(
         uri, userId, metaData);
