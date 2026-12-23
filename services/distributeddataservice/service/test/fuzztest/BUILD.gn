@@ -45,6 +45,15 @@ group("fuzztest") {
       "rdbresultsetstub_fuzzer:fuzztest",
       "rdbservicestub_fuzzer:fuzztest",
       "rdbservicestubconcurrent_fuzzer:fuzztest",
+      #Due to timeout risks from excessive fuzz cases, cachecursor_fuzzer split into two files.
+      "cachecursor_fuzzer:fuzztest",
+      "cachecursor2_fuzzer:fuzztest",
+      #Due to timeout risks from excessive fuzz cases, rdbquery_fuzzer split into two files.
+      "rdbquery_fuzzer:fuzztest",
+      "rdbquery2_fuzzer:fuzztest",
+      "rdbcommonutils_fuzzer:fuzztest",
+      "rdbtypesutils_fuzzer:fuzztest",
+      "hmfstagutil_fuzzer:fuzztest",
     ]
   }
 
