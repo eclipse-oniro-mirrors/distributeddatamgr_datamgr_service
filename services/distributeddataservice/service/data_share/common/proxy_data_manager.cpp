@@ -860,28 +860,35 @@ bool PublishedProxyData::CanModifyMultiValue(const ProxyDataNode &data, const st
 
 int32_t PublishedProxyData::BuildInitMultiValues(DataShareProxyData &data, const std::string &appIdentifier)
 {
-    if (!data.multiValues_.empty()) {
-        std::map<std::string, DataProxyValue> mergedData;
-        size_t totalSize = 0;
-        for (auto &[placeholderId, keyMap] : data.multiValues_) {
-            for (auto &[key, value] : keyMap) {
-                mergedData[key] = value;
-                totalSize += PublishedProxyData::GetValueLength(value);
-            }
-        }
-
-        // maxValueLength is int32_t enum but always positive, safe to cast to size_t for comparison
-        if (totalSize > static_cast<size_t>(data.maxValueLength_)) {
-            ZLOGE("BuildInitMultiValues total size over limit, size %{public}zu > max %{public}zu",
-                totalSize, static_cast<size_t>(data.maxValueLength_));
-            return OVER_LIMIT;
-        }
-
-        data.multiValues_.clear();
-        data.multiValues_[appIdentifier] = mergedData;
-    }
     data.value_ = "";
     data.isMultiValues_ = true;
+    if (data.multiValues_.empty()) {
+        return SUCCESS;
+    }
+    std::map<std::string, DataProxyValue> mergedData;
+    size_t totalSize = 0;
+    for (auto &[placeholderId, keyMap] : data.multiValues_) {
+        for (auto &[key, value] : keyMap) {
+            size_t valueLength = PublishedProxyData::GetValueLength(value);
+            if (valueLength > MAX_SINGLE_MULTIVALUE_LENGTH) {
+                ZLOGE("BuildInitMultiValues single value over limit, size %{public}zu > %{public}u", valueLength,
+                    MAX_SINGLE_MULTIVALUE_LENGTH);
+                return OVER_LIMIT;
+            }
+            mergedData[key] = value;
+            totalSize += valueLength;
+        }
+    }
+
+    // maxValueLength is int32_t enum but always positive, safe to cast to size_t for comparison
+    if (totalSize > static_cast<size_t>(data.maxValueLength_)) {
+        ZLOGE("BuildInitMultiValues total size over limit, size %{public}zu > max %{public}zu", totalSize,
+            static_cast<size_t>(data.maxValueLength_));
+        return OVER_LIMIT;
+    }
+
+    data.multiValues_.clear();
+    data.multiValues_[appIdentifier] = mergedData;
     return SUCCESS;
 }
 
