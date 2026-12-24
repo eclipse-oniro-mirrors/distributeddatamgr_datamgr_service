@@ -20,6 +20,14 @@ module_output_path = "datamgr_service/datamgr_service/service/udmf"
 udmf_device_manager_mock_source =
     "${data_service_path}/adapter/communicator/src/device_manager_adapter_mock.cpp"
 
+udmf_audit_sources = []
+udmf_audit_defines = []
+if (udmf_audit_enabled) {
+  udmf_audit_sources =
+      [ "${data_service_path}/service/udmf/audit/audit_loader.cpp" ]
+  udmf_audit_defines = [ "UDMF_AUDIT_ENABLED" ]
+}
+
 # AccessToken TDD state is process-local and cannot authorize IPC to the DM SA.
 # Keep these UDMF suites independent of that real service by using its local mock.
 config("udmf_device_manager_mock_config") {
@@ -207,13 +215,14 @@ template("udmf_service_impl_mock_test") {
       "${data_service_path}/service/udmf/store/drag_observer.cpp",
       "${data_service_path}/service/udmf/store/observer_factory.cpp",
       "${data_service_path}/service/udmf/store/runtime_store.cpp",
-      "${data_service_path}/service/udmf/audit/audit_loader.cpp",
       "${data_service_path}/service/udmf/udmf_service_impl.cpp",
       "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     ]
     sources += invoker.test_sources
+    sources += udmf_audit_sources
+    defines = udmf_audit_defines
     if (invoker.security_guard_enabled) {
-      defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+      defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
       sources += [
         "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
         "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -235,7 +244,6 @@ template("udmf_service_impl_mock_test") {
       "${data_service_path}/service/udmf/preprocess",
       "${data_service_path}/service/udmf/store",
       "${data_service_path}/service/udmf",
-      "${data_service_path}/service/udmf/audit",
       "${data_service_path}/service/udmf/permission",
       "${data_service_path}/service/test",
       "${data_service_path}/service/test/mock",
@@ -473,13 +481,14 @@ ohos_unittest("UdmfServiceStubMockTest") {
     "${data_service_path}/service/udmf/store/observer_factory.cpp",
     "${data_service_path}/service/udmf/store/runtime_store.cpp",
     "${data_service_path}/service/udmf/store/store_cache.cpp",
-    "${data_service_path}/service/udmf/audit/audit_loader.cpp",
     "${data_service_path}/service/udmf/udmf_service_impl.cpp",
     "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     "udmf_service_stub_mock_test.cpp",
   ]
+  sources += udmf_audit_sources
+  defines = udmf_audit_defines
   if (udmf_security_guard_enabled) {
-    defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+    defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
       "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
       "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -493,7 +502,6 @@ ohos_unittest("UdmfServiceStubMockTest") {
     "${data_service_path}/service/matrix/include",
     "${data_service_path}/service/udmf/store",
     "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
     "${data_service_path}/framework/include",
     "${data_service_path}/service/test/mock",
     "${data_service_path}/service/udmf/lifecycle",
@@ -682,14 +690,15 @@ ohos_unittest("UdmfVirtualEntryServiceTest") {
     "${data_service_path}/service/udmf/store/observer_factory.cpp",
     "${data_service_path}/service/udmf/store/runtime_store.cpp",
     "${data_service_path}/service/udmf/store/store_cache.cpp",
-    "${data_service_path}/service/udmf/audit/audit_loader.cpp",
     "${data_service_path}/service/udmf/udmf_service_impl.cpp",
     "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     "udmf_virtual_entry_service_test.cpp",
     "udmf_virtual_entry_stub_test.cpp",
   ]
+  sources += udmf_audit_sources
+  defines = udmf_audit_defines
   if (udmf_security_guard_enabled) {
-    defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+    defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
       "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
       "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -706,7 +715,6 @@ ohos_unittest("UdmfVirtualEntryServiceTest") {
     "${data_service_path}/framework/test/mock",
     "${data_service_path}/service/matrix/include",
     "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
     "${data_service_path}/service/udmf/delay_data",
     "${data_service_path}/service/udmf/fuse",
     "${data_service_path}/service/udmf/lifecycle",
@@ -856,15 +864,16 @@ ohos_unittest("UdmfServiceImplDbCorruptionMockTest") {
     "${data_service_path}/service/udmf/store/observer_factory.cpp",
     "${data_service_path}/service/udmf/store/runtime_store.cpp",
     "${data_service_path}/service/udmf/store/store_cache.cpp",
-    "${data_service_path}/service/udmf/audit/audit_loader.cpp",
     "${data_service_path}/service/udmf/udmf_service_impl.cpp",
     "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     "../../mock/kv_store_nb_delegate_corruption_mock.cpp",
     "../../mock/preprocess_utils_mock.cpp",
     "udmf_db_corruption_mock_test.cpp",
   ]
+  sources += udmf_audit_sources
+  defines = udmf_audit_defines
   if (udmf_security_guard_enabled) {
-    defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+    defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
       "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
       "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -881,7 +890,6 @@ ohos_unittest("UdmfServiceImplDbCorruptionMockTest") {
     "${data_service_path}/service/kvdb",
     "${data_service_path}/service/matrix/include",
     "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
     "${data_service_path}/service/udmf/lifecycle",
     "${data_service_path}/service/udmf/store",
     "${data_service_path}/service/udmf/delay_data",
@@ -977,13 +985,14 @@ ohos_unittest("UdmfDelayDataContainerTest") {
     "${data_service_path}/service/udmf/store/observer_factory.cpp",
     "${data_service_path}/service/udmf/store/runtime_store.cpp",
     "${data_service_path}/service/udmf/store/store_cache.cpp",
-    "${data_service_path}/service/udmf/audit/audit_loader.cpp",
     "${data_service_path}/service/udmf/udmf_service_impl.cpp",
     "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     "udmf_delay_data_container_test.cpp",
   ]
+  sources += udmf_audit_sources
+  defines = udmf_audit_defines
   if (udmf_security_guard_enabled) {
-    defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+    defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
       "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
       "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -1000,7 +1009,6 @@ ohos_unittest("UdmfDelayDataContainerTest") {
     "${data_service_path}/service/kvdb",
     "${data_service_path}/service/matrix/include",
     "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
     "${data_service_path}/service/udmf/lifecycle",
     "${data_service_path}/service/udmf/store",
     "${data_service_path}/service/udmf/delay_data",
@@ -1097,13 +1105,14 @@ ohos_unittest("UdmfObserverTest") {
     "${data_service_path}/service/udmf/store/observer_factory.cpp",
     "${data_service_path}/service/udmf/store/runtime_store.cpp",
     "${data_service_path}/service/udmf/store/store_cache.cpp",
-    "${data_service_path}/service/udmf/audit/audit_loader.cpp",
     "${data_service_path}/service/udmf/udmf_service_impl.cpp",
     "${data_service_path}/service/udmf/udmf_service_stub.cpp",
     "udmf_observer_test.cpp",
   ]
+  sources += udmf_audit_sources
+  defines = udmf_audit_defines
   if (udmf_security_guard_enabled) {
-    defines = [ "UDMF_SECURITY_GUARD_ENABLED" ]
+    defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
       "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
       "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
@@ -1120,7 +1129,6 @@ ohos_unittest("UdmfObserverTest") {
     "${data_service_path}/service/kvdb",
     "${data_service_path}/service/matrix/include",
     "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
     "${data_service_path}/service/udmf/lifecycle",
     "${data_service_path}/service/udmf/store",
     "${data_service_path}/service/udmf/delay_data",
@@ -1183,33 +1191,35 @@ ohos_unittest("UdmfObserverTest") {
   external_deps += ddms_access_token_mock_external_deps
 }
 
-ohos_unittest("AuditHelperTest") {
-  module_out_path = module_output_path
-  sources = [
-    "${data_service_path}/service/udmf/audit/audit_helper.cpp",
-    "audit_helper_test.cpp",
-  ]
+if (udmf_audit_enabled) {
+  ohos_unittest("AuditHelperTest") {
+    module_out_path = module_output_path
+    sources = [
+      "${data_service_path}/service/udmf/audit/audit_helper.cpp",
+      "audit_helper_test.cpp",
+    ]
 
-  include_dirs = [
-    "${data_service_path}/service/udmf",
-    "${data_service_path}/service/udmf/audit",
-  ]
+    include_dirs = [
+      "${data_service_path}/framework/include",
+      "${data_service_path}/service/udmf/audit",
+    ]
 
-  cflags = [
-    "-fno-access-control",
-    "-Werror=vla",
-  ]
+    cflags = [
+      "-fno-access-control",
+      "-Werror=vla",
+    ]
 
-  external_deps = [
-    "ability_base:want",
-    "ability_base:zuri",
-    "common_event_service:cesfwk_innerkits",
-    "googletest:gtest_main",
-    "hilog:libhilog",
-    "json:nlohmann_json_static",
-    "kv_store:datamgr_common",
-    "udmf:udmf_client",
-  ]
+    external_deps = [
+      "ability_base:want",
+      "ability_base:zuri",
+      "common_event_service:cesfwk_innerkits",
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "json:nlohmann_json_static",
+      "kv_store:datamgr_common",
+      "udmf:udmf_client",
+    ]
+  }
 }
 
 ###############################################################################
@@ -1344,7 +1354,6 @@ ohos_unittest("UdmfAuthDegradationPolicyTest") {
 group("unittests") {
   testonly = true
   deps = [
-    ":AuditHelperTest",
     ":UdmfCheckerManagerTest",
     ":UdmfDelayDataContainerTest",
     ":UdmfDragProxyAuthorizationTest",
@@ -1361,6 +1370,9 @@ group("unittests") {
     ":UdmfServiceStubTest",
     ":UdmfVirtualEntryServiceTest",
   ]
+  if (udmf_audit_enabled) {
+    deps += [ ":AuditHelperTest" ]
+  }
   # Only SG-specific tests depend on the product's SG switch.
   if (udmf_security_guard_enabled) {
     deps += [

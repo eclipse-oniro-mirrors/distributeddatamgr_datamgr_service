@@ -16,19 +16,31 @@
 #define DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_I_AUDIT_HELPER_H
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
+#include <string>
 
-#include "executor_pool.h"
-#include "unified_data.h"
+#include "unified_meta.h"
 
 namespace OHOS {
 namespace UDMF {
 
+using AuditEntries = std::map<std::string, ValueType>;
+
+// Records are fetched on demand so a full event never copies the remaining entries.
+struct AuditEvent {
+    uint32_t sourceTokenId = 0;
+    uint32_t targetTokenId = 0;
+    int32_t userId = 0;
+    size_t recordCount = 0;
+    std::function<std::shared_ptr<const AuditEntries>(size_t)> readEntries;
+};
+
 class IAuditHelper {
 public:
     virtual ~IAuditHelper() = default;
-    virtual void ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
-        const std::shared_ptr<ExecutorPool> &executors) = 0;
+    virtual void ReportDragAuditEvent(const AuditEvent &event) = 0;
 };
 
 } // namespace UDMF

@@ -150,10 +150,43 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
     EXPECT_EQ(value["want"]["kind"], "want");
     EXPECT_EQ(value["want"]["value"], want->ToString());
     EXPECT_TRUE(value["noWant"].is_null());
-    EXPECT_TRUE(value["noPixels"].is_null());
+    EXPECT_EQ(value["noPixels"], "[PixelMap]");
     EXPECT_TRUE(value["noObject"].is_null());
     EXPECT_EQ(value["fraction"], 1.5);
 }
+/**
+ * @tc.name: Build_PixelMapAtBudgetBoundary_KeepsOnlyCompletePlaceholder
+ * @tc.desc: Charge the quoted placeholder to the SG event budget without truncating it.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMapAtBudgetBoundary_KeepsOnlyCompletePlaceholder, TestSize.Level1)
+{
+    auto object = std::make_shared<Object>();
+    object->value_["a"] = std::string();
+    object->value_["pixels"] = std::shared_ptr<Media::PixelMap>();
+    auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
+    auto data = std::make_shared<UnifiedData>();
+    data->AddRecord(record);
+    auto builder = CreateDragAuthEventBuilder();
+    DragAuthEvent event;
+    DragAuthContext context{ true, 17, 19, data };
+    ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
+    ASSERT_LT(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
+    auto available = DRAG_AUTH_MAX_CONTENT_BYTES - event.jsonContent.size();
+    object->value_["a"] = std::string(available, 'x');
+    ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
+    auto json = DistributedData::Serializable::json::parse(event.jsonContent);
+    EXPECT_EQ(json["content"]["entries"][0]["entries"][record->GetUtdId()]["pixels"], "[PixelMap]");
+    object->value_["a"] = std::string(available + 1, 'x');
+    ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
+    json = DistributedData::Serializable::json::parse(event.jsonContent);
+    const auto &entries = json["content"]["entries"][0]["entries"][record->GetUtdId()];
+    EXPECT_TRUE(entries.contains("a"));
+    EXPECT_FALSE(entries.contains("pixels"));
+}
+
 /**
  * @tc.name: Build_MultipleRecords_AggregateLimitKeepsPrefix
  * @tc.desc: Verify the receiver-side event contract through public interfaces.

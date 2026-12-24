@@ -18,16 +18,10 @@
 
 #include <chrono>
 
-#include <nlohmann/json.hpp>
-
 #include "common_event_data.h"
 #include "common_event_manager.h"
 #include "common_event_publish_info.h"
-#include "executor_pool.h"
 #include "log_print.h"
-#include "temp_udata_loader.h"
-#include "unified_meta.h"
-#include "unified_record.h"
 #include "visibility.h"
 #include "want.h"
 
@@ -35,7 +29,7 @@ namespace OHOS {
 namespace UDMF {
 
 constexpr const char *DRAG_AUDIT_EVENT = "usual.event.DRAG_AUDIT";
-static constexpr size_t MAX_DATA_SIZE = 10 * 1024;
+static constexpr size_t MAX_DATA_SIZE = DragDataEncoder::MAX_CONTENT_BYTES;
 static constexpr size_t ENTRIES_BUDGET_RATIO = 60;
 static constexpr size_t JSON_NULL_SIZE = 4;
 static constexpr size_t JSON_BOOL_SIZE = 5;
@@ -53,16 +47,6 @@ static constexpr size_t JSON_BINARY_OVERHEAD = 25;
 static constexpr size_t JSON_PRINTABLE_CHAR_MIN = 0x20;
 static constexpr size_t PERCENTAGE_DENOMINATOR = 100;
 static constexpr size_t MAX_WANT_TRUNCATE_ITERATIONS = 20;
-static constexpr const char *PIXELMAP_PLACEHOLDER = "[PixelMap]";
-
-size_t AuditHelper::GetUtf8PrefixLength(const std::string &value, size_t maxBytes)
-{
-    size_t end = std::min(value.size(), maxBytes);
-    while (end > 0 && end < value.size() && ((static_cast<uint8_t>(value[end]) & 0xC0U) == 0x80U)) {
-        --end;
-    }
-    return end;
-}
 
 size_t AuditHelper::EstimateStringSize(const std::string &str)
 {
@@ -126,7 +110,7 @@ void AuditHelper::TruncateJsonValue(nlohmann::json &json)
     if (val.size() <= maxLen) {
         return;
     }
-    size_t end = GetUtf8PrefixLength(val, maxLen);
+    size_t end = DragDataEncoder::Utf8PrefixLength(val, maxLen);
     it.value() = val.substr(0, end);
 }
 
@@ -166,106 +150,71 @@ nlohmann::json AuditHelper::ConvertWantToJson(std::shared_ptr<OHOS::AAFwk::Want>
     return wantJson;
 }
 
-nlohmann::json AuditHelper::ConvertObjectToJson(std::shared_ptr<Object> object)
-{
-    if (object == nullptr) {
-        return nlohmann::json::object();
-    }
-
-    return ConvertEntriesToJson(object->value_);
-}
-
 nlohmann::json AuditHelper::ConvertValueToJson(const ValueType &value)
 {
-    return ConvertValueToJson(value, MAX_DATA_SIZE);
+    DragDataEncoder::ObjectPath path;
+    return ConvertValueToJson(value, MAX_DATA_SIZE, path);
 }
 
-nlohmann::json AuditHelper::ConvertValueToJson(const ValueType &value, size_t maxValueSize)
+nlohmann::json AuditHelper::ConvertValueToJson(
+    const ValueType &value, size_t maxValueSize, DragDataEncoder::ObjectPath &path)
 {
-    if (std::holds_alternative<std::monostate>(value)) {
-        return nullptr;
-    } else if (std::holds_alternative<int32_t>(value)) {
-        return std::get<int32_t>(value);
-    } else if (std::holds_alternative<int64_t>(value)) {
-        return std::get<int64_t>(value);
-    } else if (std::holds_alternative<double>(value)) {
-        return std::get<double>(value);
-    } else if (std::holds_alternative<bool>(value)) {
-        return std::get<bool>(value);
-    } else if (std::holds_alternative<std::string>(value)) {
-        const auto &str = std::get<std::string>(value);
-        if (str.size() <= maxValueSize) {
-            return str;
-        }
-        size_t end = GetUtf8PrefixLength(str, maxValueSize);
-        return str.substr(0, end);
-    } else if (std::holds_alternative<std::vector<uint8_t>>(value)) {
-        const auto &bytes = std::get<std::vector<uint8_t>>(value);
-        if (bytes.size() <= maxValueSize) {
-            return nlohmann::json::binary(bytes);
-        }
-        std::vector<uint8_t> truncated(bytes.begin(), bytes.begin() + maxValueSize);
-        return nlohmann::json::binary(truncated);
-    } else if (std::holds_alternative<std::shared_ptr<OHOS::AAFwk::Want>>(value)) {
-        auto want = std::get<std::shared_ptr<OHOS::AAFwk::Want>>(value);
-        return ConvertWantToJson(want);
-    } else if (std::holds_alternative<std::shared_ptr<OHOS::Media::PixelMap>>(value)) {
-        return std::string(PIXELMAP_PLACEHOLDER);
-    } else if (std::holds_alternative<std::shared_ptr<Object>>(value)) {
-        auto object = std::get<std::shared_ptr<Object>>(value);
-        return ConvertObjectToJson(object);
-    } else if (std::holds_alternative<std::nullptr_t>(value)) {
-        return nullptr;
+    if (auto str = std::get_if<std::string>(&value)) {
+        return str->substr(0, DragDataEncoder::Utf8PrefixLength(*str, maxValueSize));
     }
-    return nullptr;
+    if (auto bytes = std::get_if<std::vector<uint8_t>>(&value)) {
+        return DragDataEncoder::BinaryPrefix(*bytes, maxValueSize);
+    }
+    if (auto want = std::get_if<std::shared_ptr<AAFwk::Want>>(&value)) {
+        return ConvertWantToJson(*want);
+    }
+    if (std::holds_alternative<std::shared_ptr<Object>>(value)) {
+        const auto &object = std::get<std::shared_ptr<Object>>(value);
+        if (!object || !path.Enter(*object)) {
+            return nlohmann::json::object();
+        }
+        auto result = ConvertEntriesToJson(object->value_, path);
+        path.Leave(*object);
+        return result;
+    }
+    return DragDataEncoder::EncodeScalar(value);
 }
 
-nlohmann::json AuditHelper::ConvertEntriesToJson(const std::map<std::string, ValueType> &entries)
+nlohmann::json AuditHelper::ConvertEntriesToJson(const AuditEntries &entries)
 {
-    nlohmann::json entriesJson = nlohmann::json::object();
-    size_t budget = MAX_DATA_SIZE * ENTRIES_BUDGET_RATIO / PERCENTAGE_DENOMINATOR;
-    size_t currentSize = JSON_OBJECT_OVERHEAD;
-
-    for (const auto &[key, val] : entries) {
-        size_t keyCost = EstimateJsonSize(nlohmann::json(key));
-        nlohmann::json valueJson = ConvertValueToJson(val);
-        size_t valueSize = EstimateJsonSize(valueJson);
-
-        size_t entryCost = keyCost + valueSize + JSON_KEY_VALUE_SEPARATOR;
-        if (currentSize + entryCost > budget) {
-            if (currentSize + keyCost + JSON_KEY_VALUE_SEPARATOR >= budget) {
-                continue;
-            }
-            size_t availableForValue = budget - currentSize - keyCost - JSON_KEY_VALUE_SEPARATOR;
-            if (availableForValue > JSON_STRING_DELIMITER_SIZE) {
-                size_t maxLen = (availableForValue - JSON_STRING_DELIMITER_SIZE) / 2;
-                valueJson = ConvertValueToJson(val, maxLen);
-                valueSize = EstimateJsonSize(valueJson);
-                entryCost = keyCost + valueSize + JSON_KEY_VALUE_SEPARATOR;
-            }
-
-            if (currentSize + entryCost > budget) {
-                continue;
-            }
-        }
-
-        entriesJson[key] = valueJson;
-        currentSize += entryCost;
-    }
-
-    return entriesJson;
+    DragDataEncoder::ObjectPath path;
+    return ConvertEntriesToJson(entries, path);
 }
 
-nlohmann::json AuditHelper::ConvertRecordToJson(std::shared_ptr<UnifiedRecord> record)
+nlohmann::json AuditHelper::ConvertEntriesToJson(const AuditEntries &entries, DragDataEncoder::ObjectPath &path)
 {
-    if (record == nullptr) {
-        return nlohmann::json::object();
+    auto output = nlohmann::json::object();
+    size_t remaining = MAX_DATA_SIZE * ENTRIES_BUDGET_RATIO / PERCENTAGE_DENOMINATOR - JSON_OBJECT_OVERHEAD;
+    for (const auto &[key, value] : entries) {
+        size_t overhead = EstimateStringSize(key) + JSON_KEY_VALUE_SEPARATOR;
+        if (overhead >= remaining) {
+            continue;
+        }
+        size_t available = remaining - overhead;
+        auto encoded = ConvertValueToJson(value, MAX_DATA_SIZE, path);
+        size_t size = EstimateJsonSize(encoded);
+        // Only text and binary values can shrink when retried with a smaller limit.
+        if (size > available && available > JSON_STRING_DELIMITER_SIZE &&
+            (std::holds_alternative<std::string>(value) || std::holds_alternative<std::vector<uint8_t>>(value))) {
+            encoded = ConvertValueToJson(value, (available - JSON_STRING_DELIMITER_SIZE) / 2, path);
+            size = EstimateJsonSize(encoded);
+        }
+        if (size <= available) {
+            output[key] = std::move(encoded);
+            remaining -= overhead + size;
+        }
     }
-    auto entries = record->GetEntries();
-    if (entries != nullptr && !entries->empty()) {
-        return ConvertEntriesToJson(*entries);
-    }
-    return nlohmann::json::object();
+    return output;
+}
+
+nlohmann::json AuditHelper::ConvertRecordToJson(const std::shared_ptr<const AuditEntries> &entries)
+{
+    return entries ? ConvertEntriesToJson(*entries) : nlohmann::json::object();
 }
 
 int32_t AuditHelper::PublishAuditEvent(const std::string &auditData)
@@ -286,76 +235,60 @@ int32_t AuditHelper::PublishAuditEvent(const std::string &auditData)
     return ret;
 }
 
-void AuditHelper::ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
-    const std::shared_ptr<ExecutorPool> &executors)
+std::string AuditHelper::BuildAuditData(const AuditEvent &event)
 {
-    if (executors == nullptr) {
-        ZLOGE("Audit executor is unavailable");
-        return;
+    if (event.recordCount > 0 && !event.readEntries) {
+        return {};
     }
-    uint32_t sourceTokenId = 0;
-    auto runtime = unifiedData.GetRuntime();
-    if (runtime != nullptr) {
-        sourceTokenId = runtime->tokenId;
+    nlohmann::json root;
+    root["sourceTokenId"] = event.sourceTokenId;
+    root["targetTokenId"] = event.targetTokenId;
+    root["userId"] = event.userId;
+    root["content"] = nlohmann::json::object();
+    root["happenTime"] = 0;
+
+    size_t overhead = root.dump().size();
+    if (overhead >= MAX_DATA_SIZE) {
+        ZLOGE("Fixed overhead %{public}zu exceeds limit", overhead);
+        return {};
+    }
+    size_t budget = MAX_DATA_SIZE - overhead;
+
+    nlohmann::json recordsJson = nlohmann::json::array();
+    for (size_t i = 0; i < event.recordCount; ++i) {
+        nlohmann::json recordJson = ConvertRecordToJson(event.readEntries(i));
+        std::string recordStr = recordJson.dump();
+        size_t cost = recordStr.size() + JSON_ARRAY_SEPARATOR_SIZE;
+        if (cost > budget) {
+            break;
+        }
+        recordsJson.push_back(std::move(recordJson));
+        budget -= cost;
     }
 
-    auto task = [data = unifiedData, userId, tokenId, sourceTokenId]() {
-        std::vector<std::shared_ptr<UnifiedRecord>> records = data.GetRecords();
-        if (TempUDataLoader::IsTempUData(data)) {
-            UnifiedData decoded;
-            if (!TempUDataLoader::Decode(data, decoded, userId)) {
-                ZLOGE("Restore temp unified data failed");
-                return;
-            }
-            records = decoded.GetRecords();
-        }
-        nlohmann::json root;
-        root["sourceTokenId"] = sourceTokenId;
-        root["targetTokenId"] = tokenId;
-        root["userId"] = userId;
-        root["content"] = nlohmann::json::object();
-        root["happenTime"] = 0;
+    nlohmann::json unifiedDataJson;
+    unifiedDataJson["entries"] = std::move(recordsJson);
+    root["content"] = std::move(unifiedDataJson);
+    auto now = std::chrono::system_clock::now();
+    auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
+    root["happenTime"] = milliseconds.count();
 
-        size_t overhead = root.dump().size();
-        if (overhead >= MAX_DATA_SIZE) {
-            ZLOGE("Fixed overhead %{public}zu exceeds limit", overhead);
-            return;
-        }
-        size_t budget = MAX_DATA_SIZE - overhead;
+    std::string auditData = root.dump();
+    auto &content = root["content"];
+    auto entriesIt = content.find("entries");
+    while (auditData.size() > MAX_DATA_SIZE && entriesIt != content.end() && !entriesIt->empty()) {
+        entriesIt->erase(entriesIt->size() - 1);
+        auditData = root.dump();
+    }
 
-        nlohmann::json recordsJson = nlohmann::json::array();
-        for (size_t i = 0; i < records.size(); ++i) {
-            nlohmann::json recordJson = ConvertRecordToJson(records[i]);
-            std::string recordStr = recordJson.dump();
-            size_t cost = recordStr.size() + JSON_ARRAY_SEPARATOR_SIZE;
-            if (cost > budget) {
-                break;
-            }
-            recordsJson.push_back(std::move(recordJson));
-            budget -= cost;
-        }
+    return auditData;
+}
 
-        nlohmann::json unifiedDataJson;
-        unifiedDataJson["entries"] = std::move(recordsJson);
-        root["content"] = std::move(unifiedDataJson);
-        auto now = std::chrono::system_clock::now();
-        auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
-        root["happenTime"] = milliseconds.count();
-
-        std::string auditData = root.dump();
-        auto &content = root["content"];
-        auto entriesIt = content.find("entries");
-        while (auditData.size() > MAX_DATA_SIZE && entriesIt != content.end() && !entriesIt->empty()) {
-            entriesIt->erase(entriesIt->size() - 1);
-            auditData = root.dump();
-        }
-
+void AuditHelper::ReportDragAuditEvent(const AuditEvent &event)
+{
+    auto auditData = BuildAuditData(event);
+    if (!auditData.empty()) {
         PublishAuditEvent(auditData);
-    };
-
-    ExecutorPool::TaskId taskId = executors->Execute(std::move(task));
-    if (taskId == ExecutorPool::INVALID_TASK_ID) {
-        ZLOGE("Audit task rejected");
     }
 }
 } // namespace UDMF

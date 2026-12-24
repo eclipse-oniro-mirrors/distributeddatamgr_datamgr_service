@@ -17,8 +17,10 @@
 #include "audit_loader.h"
 
 #include <dlfcn.h>
+#include <utility>
 
 #include "log_print.h"
+#include "temp_udata_loader.h"
 
 namespace OHOS {
 namespace UDMF {
@@ -62,7 +64,34 @@ void AuditLoader::ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t u
         ZLOGW("audit helper is nullptr");
         return;
     }
-    helper->ReportDragAuditEvent(unifiedData, userId, tokenId, executors);
+    if (executors == nullptr) {
+        ZLOGE("Audit executor is unavailable");
+        return;
+    }
+    auto runtime = unifiedData.GetRuntime();
+    uint32_t sourceTokenId = runtime ? runtime->tokenId : 0;
+    auto task = [helper, data = unifiedData, userId, tokenId, sourceTokenId]() {
+        auto records = data.GetRecords();
+        if (TempUDataLoader::IsTempUData(data)) {
+            UnifiedData decoded;
+            if (!TempUDataLoader::Decode(data, decoded, userId)) {
+                ZLOGE("Restore temp unified data failed");
+                return;
+            }
+            records = decoded.GetRecords();
+        }
+        auto count = records.size();
+        auto readEntries = [records = std::move(records)](size_t index) -> std::shared_ptr<const AuditEntries> {
+            if (index >= records.size() || !records[index]) {
+                return nullptr;
+            }
+            return records[index]->GetEntries();
+        };
+        helper->ReportDragAuditEvent({ sourceTokenId, tokenId, userId, count, std::move(readEntries) });
+    };
+    if (executors->Execute(std::move(task)) == ExecutorPool::INVALID_TASK_ID) {
+        ZLOGE("Audit task rejected");
+    }
 }
 } // namespace UDMF
 } // namespace OHOS

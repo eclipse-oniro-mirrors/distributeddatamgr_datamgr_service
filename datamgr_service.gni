@@ -95,6 +95,9 @@ declare_args() {
 
   datamgr_service_udmf = false
 
+  # Keep enterprise audit available on existing UDMF products, independently of SG.
+  datamgr_service_udmf_audit = true
+
   datamgr_service_cloud = true
 
   datamgr_service_rdb = true
@@ -109,6 +112,8 @@ declare_args() {
 
   datamgr_service_data_fabric_address = true
 }
+
+udmf_audit_enabled = datamgr_service_udmf && datamgr_service_udmf_audit
 
 # A selected SG component may still have AuthEvent disabled. SG exports no
 # public capability flag; missing product arguments follow its false default.

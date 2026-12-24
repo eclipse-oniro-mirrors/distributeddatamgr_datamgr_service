@@ -18,7 +18,9 @@
 #include <memory>
 #include <mutex>
 
+#include "executor_pool.h"
 #include "i_audit_helper.h"
+#include "unified_data.h"
 
 namespace OHOS {
 namespace UDMF {

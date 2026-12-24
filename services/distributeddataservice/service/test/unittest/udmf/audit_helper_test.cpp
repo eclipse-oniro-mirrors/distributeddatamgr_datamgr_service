@@ -16,9 +16,6 @@
 
 #include <gtest/gtest.h>
 
-#include <chrono>
-#include <thread>
-
 #include <nlohmann/json.hpp>
 
 #include "application_defined_record.h"
@@ -27,6 +24,7 @@
 #include "log_print.h"
 #include "plain_text.h"
 #include "text.h"
+#include "unified_data.h"
 #include "unified_meta.h"
 #include "want.h"
 
@@ -40,13 +38,6 @@ class AuditHelperTest : public testing::Test {
 public:
     void SetUp() override {}
     void TearDown() override {}
-
-    static std::shared_ptr<ExecutorPool> GetExecutor()
-    {
-        static std::shared_ptr<ExecutorPool> executor =
-            std::make_shared<ExecutorPool>(4, 1, "AuditTestExecutor");
-        return executor;
-    }
 };
 
 /**
@@ -287,7 +278,8 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson001, TestSize.Level1)
     details.insert(std::make_pair("key2", int32_t(456)));
     text->SetDetails(details);
 
-    auto json = AuditHelper::ConvertRecordToJson(text);
+    AuditEvent event{ 17, 19, 100, 1, [text](size_t) { return text->GetEntries(); } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson001 end.");
@@ -307,7 +299,8 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson002, TestSize.Level1)
     plainText->SetContent("test content");
     plainText->SetAbstract("test abstract");
 
-    auto json = AuditHelper::ConvertRecordToJson(plainText);
+    AuditEvent event{ 17, 19, 100, 1, [plainText](size_t) { return plainText->GetEntries(); } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson002 end.");
@@ -327,7 +320,8 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson003, TestSize.Level1)
     file->SetUri("file:///data/test.txt");
     file->SetRemoteUri("file:///data/remote/test.txt");
 
-    auto json = AuditHelper::ConvertRecordToJson(file);
+    AuditEvent event{ 17, 19, 100, 1, [file](size_t) { return file->GetEntries(); } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson003 end.");
@@ -348,7 +342,8 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson004, TestSize.Level1)
     std::vector<uint8_t> rawData = {0x01, 0x02, 0x03, 0x04};
     appRecord->SetRawData(rawData);
 
-    auto json = AuditHelper::ConvertRecordToJson(appRecord);
+    AuditEvent event{ 17, 19, 100, 1, [appRecord](size_t) { return appRecord->GetEntries(); } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson004 end.");
@@ -433,7 +428,10 @@ HWTEST_F(AuditHelperTest, ConvertObjectToJson001, TestSize.Level1)
     object->value_["key2"] = int32_t(123);
     object->value_["key3"] = true;
 
-    auto json = AuditHelper::ConvertObjectToJson(object);
+    auto entries = std::make_shared<AuditEntries>();
+    (*entries)["object"] = object;
+    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0]["object"];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.contains("key1"));
     EXPECT_TRUE(json.contains("key2"));
@@ -529,7 +527,12 @@ HWTEST_F(AuditHelperTest, MultiRecordLimitTest001, TestSize.Level1)
         data.AddRecord(text);
     }
 
-    EXPECT_NO_FATAL_FAILURE(AuditHelper().ReportDragAuditEvent(data, 100, 12345, GetExecutor()));
+    auto records = data.GetRecords();
+    AuditEvent event{ 17, 12345, 100, records.size(), [records](size_t i) { return records.at(i)->GetEntries(); } };
+    auto payload = AuditHelper::BuildAuditData(event);
+    ASSERT_FALSE(payload.empty());
+    EXPECT_LE(payload.size(), 10u * 1024);
+    EXPECT_FALSE(nlohmann::json::parse(payload)["content"]["entries"].empty());
 
     ZLOGI("MultiRecordLimitTest001 end.");
 }
@@ -586,10 +589,81 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson_NullRecord_EmptyObject, TestSize.L
 {
     ZLOGI("ConvertRecordToJson_NullRecord_EmptyObject begin.");
 
-    auto json = AuditHelper::ConvertRecordToJson(nullptr);
+    AuditEvent event{ 17, 19, 100, 1, [](size_t) { return nullptr; } };
+    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.empty());
 
     ZLOGI("ConvertRecordToJson_NullRecord_EmptyObject end.");
+}
+
+/**
+ * @tc.name: BuildAuditData_SharedAndCyclicObjects_PreservesAuditSchema
+ * @tc.desc: Keep both aliases, stop recursive references and retain the audit-specific record format.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, BuildAuditData_SharedAndCyclicObjects_PreservesAuditSchema, TestSize.Level1)
+{
+    auto child = std::make_shared<Object>();
+    child->value_["text"] = std::string("hello");
+    child->value_["self"] = child;
+    auto entries = std::make_shared<AuditEntries>();
+    (*entries)["one"] = child;
+    (*entries)["two"] = child;
+    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    auto payload = AuditHelper::BuildAuditData(event);
+    child->value_.erase("self");
+    auto root = nlohmann::json::parse(payload);
+    EXPECT_EQ(root["sourceTokenId"], 17);
+    EXPECT_EQ(root["targetTokenId"], 19);
+    EXPECT_EQ(root["userId"], 100);
+    EXPECT_GT(root["happenTime"].get<int64_t>(), 0);
+    const auto &record = root["content"]["entries"][0];
+    EXPECT_FALSE(record.contains("utdId"));
+    EXPECT_EQ(record.at("one").at("text"), "hello");
+    EXPECT_EQ(record.at("two"), record.at("one"));
+    EXPECT_EQ(record.at("one").at("self"), nlohmann::json::object());
+}
+
+/**
+ * @tc.name: BuildAuditData_LargeRecords_StopsReadingAtBudget
+ * @tc.desc: Stop requesting records once the cumulative size exceeds the audit limit.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, BuildAuditData_LargeRecords_StopsReadingAtBudget, TestSize.Level1)
+{
+    auto entries = std::make_shared<AuditEntries>();
+    (*entries)["text"] = std::string(5500, 'x');
+    size_t reads = 0;
+    AuditEvent event{ 17, 19, 100, 10, [entries, &reads](size_t) {
+        ++reads;
+        return entries;
+    } };
+    auto payload = AuditHelper::BuildAuditData(event);
+    EXPECT_EQ(reads, 2u);
+    EXPECT_LE(payload.size(), 10u * 1024);
+    EXPECT_EQ(nlohmann::json::parse(payload)["content"]["entries"].size(), 1u);
+}
+
+/**
+ * @tc.name: BuildAuditData_OversizedKeyBeforePixelMap_KeepsNestedPlaceholder
+ * @tc.desc: A skipped audit entry must not suppress later values or add SG-specific fields.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, BuildAuditData_OversizedKeyBeforePixelMap_KeepsNestedPlaceholder, TestSize.Level1)
+{
+    auto child = std::make_shared<Object>();
+    child->value_["pixels"] = std::shared_ptr<Media::PixelMap>();
+    auto entries = std::make_shared<AuditEntries>();
+    (*entries)[std::string(6500, 'a')] = true;
+    (*entries)["image"] = child;
+    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    auto root = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
+    const auto &record = root.at("content").at("entries").at(0);
+    ASSERT_EQ(record.size(), 1u);
+    EXPECT_EQ(record.at("image").at("pixels"), "[PixelMap]");
 }
 } // namespace OHOS::Test
