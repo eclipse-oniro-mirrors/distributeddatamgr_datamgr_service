@@ -48,6 +48,7 @@
 #include "log_print.h"
 #include "metadata/capability_meta_data.h"
 #include "metadata/store_meta_data.h"
+#include "permission_policy_utils.h"
 #include "permission_validator.h"
 #include "preprocess_utils.h"
 #include "preprocess/virtual_entry_record.h"
@@ -225,13 +226,13 @@ int32_t UdmfServiceImpl::PrepareVirtualEntryRegistration(
     if (!unifiedKey.IsValid() || unifiedKey.intention != UD_INTENTION_MAP.at(UD_INTENTION_DRAG)) {
         return E_INVALID_PARAMETERS;
     }
-    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
+    uint32_t callingTokenId = IPCSkeleton::GetCallingTokenID();
+    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), callingTokenId);
     UnifiedData data;
     if (store == nullptr || store->Get(key, data) != E_OK || data.GetRuntime() == nullptr) {
         return E_NOT_FOUND;
     }
     auto runtime = data.GetRuntime();
-    uint32_t callingTokenId = IPCSkeleton::GetCallingTokenID();
     auto records = data.GetRecords();
     if (callingTokenId == 0 || callingTokenId != runtime->tokenId || !VerifySavedTokenId(runtime) ||
         recordIndex >= records.size() || records[recordIndex] == nullptr) {
@@ -357,7 +358,7 @@ int32_t UdmfServiceImpl::SaveData(CustomOption &option, UnifiedData &unifiedData
         }
     }
     PreProcessUtils::SetRecordUid(unifiedData);
-    auto store = StoreCache::GetInstance().GetStore(intention);
+    auto store = StoreCache::GetInstance().GetStore(intention, option.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", intention.c_str());
         return E_DB_ERROR;
@@ -472,7 +473,7 @@ int32_t UdmfServiceImpl::LoadDragData(
     if (!CheckDragParams(key)) {
         return E_INVALID_PARAMETERS;
     }
-    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
+    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.intention.c_str());
         return E_DB_ERROR;
@@ -800,12 +801,15 @@ int32_t UdmfServiceImpl::GetBatchData(const QueryOption &query, std::vector<Unif
         return E_OK;
     }
     for (auto &data : dataSet) {
-        if (query.intention == Intention::UD_INTENTION_DATA_HUB &&
-            data.GetRuntime()->visibility == VISIBILITY_OWN_PROCESS && query.tokenId != data.GetRuntime()->tokenId) {
+        auto runtime = data.GetRuntime();
+        if (runtime == nullptr) {
             continue;
-        } else {
-            unifiedDataSet.push_back(std::move(data));
         }
+        if (query.intention == Intention::UD_INTENTION_DATA_HUB &&
+            runtime->visibility == VISIBILITY_OWN_PROCESS && query.tokenId != runtime->tokenId) {
+            continue;
+        }
+        unifiedDataSet.push_back(std::move(data));
     }
     if (!IsFileMangerSa() && ProcessData(query, unifiedDataSet) != E_OK) {
         ZLOGE("Query no permission.");
@@ -831,7 +835,7 @@ int32_t UdmfServiceImpl::UpdateData(const QueryOption &query, UnifiedData &unifi
         ZLOGE("update data failed by %{public}s, key: %{public}s.", bundleName.c_str(), query.key.c_str());
         return E_INVALID_PARAMETERS;
     }
-    auto store = StoreCache::GetInstance().GetStore(key.intention);
+    auto store = StoreCache::GetInstance().GetStore(key.intention, query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.intention.c_str());
         return E_DB_ERROR;
@@ -974,8 +978,7 @@ int32_t UdmfServiceImpl::GetSummary(const QueryOption &query, Summary &summary)
         ZLOGE("Invalid unified key:%{public}s", query.key.c_str());
         return E_INVALID_PARAMETERS;
     }
-
-    auto store = StoreCache::GetInstance().GetStore(key.intention);
+    auto store = StoreCache::GetInstance().GetStore(key.intention, query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.intention.c_str());
         return E_DB_ERROR;
@@ -1162,8 +1165,7 @@ int32_t UdmfServiceImpl::IsRemoteData(const QueryOption &query, bool &result)
         ZLOGE("Invalid unified key:%{public}s", query.key.c_str());
         return E_INVALID_PARAMETERS;
     }
-
-    auto store = StoreCache::GetInstance().GetStore(key.intention);
+    auto store = StoreCache::GetInstance().GetStore(key.intention, query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.intention.c_str());
         return E_DB_ERROR;
@@ -1305,7 +1307,7 @@ int32_t UdmfServiceImpl::QueryDataCommon(
         intention = key.intention;
     }
     ZLOGD("dataPrefix = %{public}s, intention: %{public}s.", dataPrefix.c_str(), intention.c_str());
-    store = StoreCache::GetInstance().GetStore(intention);
+    store = StoreCache::GetInstance().GetStore(intention, query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", intention.c_str());
         return E_DB_ERROR;
@@ -1536,8 +1538,7 @@ bool UdmfServiceImpl::IsNeedTransferDeviceType(const QueryOption &query)
     }
     std::string bundleName;
     PreProcessUtils::GetHapBundleNameByToken(query.tokenId, bundleName);
-    int32_t userId =
-        DistributedData::AccountDelegate::GetInstance()->GetUserByToken(IPCSkeleton::GetCallingFullTokenID());
+    int32_t userId = DistributedData::AccountDelegate::GetInstance()->GetUserByToken(query.tokenId);
     AppExecFwk::BundleInfo bundleInfo;
     bundleManager->GetBundleInfoV9(
         bundleName, OHOS::AppExecFwk::BundleFlag::GET_BUNDLE_INFO_EXCLUDE_EXT, bundleInfo, userId);
@@ -1688,7 +1689,7 @@ int32_t UdmfServiceImpl::SetDelayInfo(
         key, iface_cast<IUdmfNotifier>(iUdmfNotifier), callingTokenId, &registered)) {
         return E_ERROR;
     }
-    auto status = SaveDelayInfo(delayData, dataLoadInfo, key);
+    auto status = SaveDelayInfo(delayData, dataLoadInfo, key, callingTokenId);
     if (status != E_OK) {
         container.CompleteDataLoad(key, registered);
     }
@@ -1696,9 +1697,9 @@ int32_t UdmfServiceImpl::SetDelayInfo(
 }
 
 int32_t UdmfServiceImpl::SaveDelayInfo(
-    const UnifiedData &delayData, const DataLoadInfo &dataLoadInfo, const std::string &key)
+    const UnifiedData &delayData, const DataLoadInfo &dataLoadInfo, const std::string &key, uint32_t tokenId)
 {
-    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
+    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.c_str());
         return E_DB_ERROR;
@@ -1709,7 +1710,7 @@ int32_t UdmfServiceImpl::SaveDelayInfo(
         HandleDbError(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), status);
         return E_DB_ERROR;
     }
-    RegisterRemotePullObserver(key);
+    RegisterRemotePullObserver(key, tokenId);
     return E_OK;
 }
 
@@ -1741,7 +1742,7 @@ int32_t UdmfServiceImpl::PushDelayData(const std::string &key, UnifiedData &unif
     }
     auto &prepare = DelayDataPrepareContainer::GetInstance();
     if (!context.asynchronous && !context.block.blockData) {
-        status = UpdateDelayData(key, unifiedData, summary);
+        status = UpdateDelayData(key, unifiedData, summary, callingTokenId);
         if (status == E_OK) {
             prepare.CompleteDataLoad(key, context.source);
         } else {
@@ -1846,18 +1847,18 @@ int32_t UdmfServiceImpl::FillDelayUnifiedData(const UnifiedKey &key, UnifiedData
     return E_OK;
 }
 
-int32_t UdmfServiceImpl::UpdateDelayData(const std::string &key, UnifiedData &unifiedData, Summary &summary)
+int32_t UdmfServiceImpl::UpdateDelayData(
+    const std::string &key, UnifiedData &unifiedData, Summary &summary, uint32_t tokenId)
 {
     UnifiedKey udKey(key);
     if (!CheckDragParams(udKey)) {
         return E_INVALID_PARAMETERS;
     }
-    auto store = StoreCache::GetInstance().GetStore(udKey.intention);
+    auto store = StoreCache::GetInstance().GetStore(udKey.intention, tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.c_str());
         return E_DB_ERROR;
     }
-    uint32_t tokenId = static_cast<uint32_t>(IPCSkeleton::GetCallingTokenID());
     UnifiedData storedData;
     int32_t res = store->Get(key, storedData);
     if (res != E_OK) {
@@ -2006,9 +2007,9 @@ std::vector<std::string> UdmfServiceImpl::ProcessResult(const std::map<std::stri
     return devices;
 }
 
-int32_t UdmfServiceImpl::RegisterRemotePullObserver(const std::string &key)
+int32_t UdmfServiceImpl::RegisterRemotePullObserver(const std::string &key, uint32_t tokenId)
 {
-    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
+    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", key.c_str());
         return E_ERROR;
@@ -2031,7 +2032,7 @@ int32_t UdmfServiceImpl::PushDelayDataToRemote(const QueryOption &query, const s
     if (!CheckDragParams(key)) {
         return E_INVALID_PARAMETERS;
     }
-    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
+    auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), query.tokenId);
     if (store == nullptr) {
         ZLOGE("Get store failed:%{public}s", query.key.c_str());
         return E_DB_ERROR;
@@ -2042,9 +2043,9 @@ int32_t UdmfServiceImpl::PushDelayDataToRemote(const QueryOption &query, const s
         }
         syncInfo.businessUdKey = query.key;
     };
-    int userId = 0;
-    if (!AccountDelegate::GetInstance()->QueryForegroundUserId(userId)) {
-        ZLOGE("QueryForegroundUserId failed");
+    int32_t userId = AccountDelegate::GetInstance()->GetUserByToken(query.tokenId);
+    if (userId < 0) {
+        ZLOGE("GetUserByToken failed, tokenId:0x%{public}x", query.tokenId);
         return E_ERROR;
     }
     auto meta = BuildMeta(UD_INTENTION_MAP.at(UD_INTENTION_DRAG), userId);

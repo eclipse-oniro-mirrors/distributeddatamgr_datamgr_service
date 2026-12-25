@@ -206,7 +206,7 @@ void UpdateDelayDataFuzz(FuzzedDataProvider &provider)
     if (udmfServiceImpl == nullptr) {
         return;
     }
-    udmfServiceImpl->UpdateDelayData(key, data, summary);
+    udmfServiceImpl->RegisterRemotePullObserver(key, OHOS::IPCSkeleton::GetSelfTokenID());
     udmfServiceImpl->GetDevicesForDelayData();
 }
 

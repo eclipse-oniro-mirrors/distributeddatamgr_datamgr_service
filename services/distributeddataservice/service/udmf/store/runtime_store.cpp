@@ -67,7 +67,7 @@ Summary CalculateLegacySummary(const UnifiedData &data)
 }
 } // namespace
 
-RuntimeStore::RuntimeStore(const std::string &storeId) : storeId_(storeId)
+RuntimeStore::RuntimeStore(const std::string &storeId, int userId) : storeId_(storeId), userId_(userId)
 {
     UpdateTime();
     ZLOGD("Construct runtimeStore: %{public}s.", Anonymous::Change(storeId_).c_str());
@@ -576,13 +576,11 @@ bool RuntimeStore::SaveMetaData()
         return false;
     }
 
-    int foregroundUserId = 0;
-    bool ret = DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
-    if (!ret) {
-        ZLOGE("QueryForegroundUserId failed.");
+    if (userId_ < 0) {
+        ZLOGE("Invalid store userId: %{public}d.", userId_);
         return false;
     }
-    saveMeta.user = std::to_string(foregroundUserId);
+    saveMeta.user = std::to_string(userId_);
     saveMeta.dataDir = DistributedData::DirectoryManager::GetInstance().GetStorePath(saveMeta);
     if (!DistributedData::DirectoryManager::GetInstance().CreateDirectory(saveMeta.dataDir)) {
         ZLOGE("Create directory error, dataDir: %{public}s.", Anonymous::Change(saveMeta.dataDir).c_str());

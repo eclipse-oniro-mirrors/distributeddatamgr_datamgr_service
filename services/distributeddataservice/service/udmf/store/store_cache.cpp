@@ -27,25 +27,37 @@ StoreCache &StoreCache::GetInstance()
     return instance;
 }
 
-std::shared_ptr<Store> StoreCache::GetStore(const std::string &intention)
+std::shared_ptr<Store> StoreCache::GetStore(const std::string &intention, uint32_t callerTokenId)
 {
     std::shared_ptr<Store> store;
-    int foregroundUserId = 0;
-    bool ret = DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
-    if (!ret) {
-        ZLOGE("QueryForegroundUserId failed.");
-        return nullptr;
+    int32_t userId = -1;
+    if (callerTokenId == 0) {
+        if (!DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(userId)) {
+            ZLOGE("QueryForegroundUserId failed.");
+            return nullptr;
+        }
+    } else {
+        userId = DistributedData::AccountDelegate::GetInstance()->GetUserByToken(callerTokenId);
+        if (userId == 0) {
+            if (!DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(userId)) {
+                ZLOGE("QueryForegroundUserId failed.");
+                return nullptr;
+            }
+        } else if (userId < 0) {
+            ZLOGE("GetUserByToken failed, callerTokenId:0x%{public}x", callerTokenId);
+            return nullptr;
+        }
     }
     std::string key = intention;
-    key.append(std::to_string(foregroundUserId));
-    stores_.Compute(key, [&store, intention](const auto &key, std::shared_ptr<Store> &storePtr) -> bool {
+    key.append(std::to_string(userId));
+    stores_.Compute(key, [&store, intention, userId](const auto &key, std::shared_ptr<Store> &storePtr) -> bool {
         if (storePtr != nullptr) {
             store = storePtr;
             return true;
         }
 
         if (IsValidIntention(intention)) {
-            storePtr = std::make_shared<RuntimeStore>(intention);
+            storePtr = std::make_shared<RuntimeStore>(intention, userId);
             if (!storePtr->Init()) {
                 ZLOGE("Init runtime store failed.");
                 return false;
@@ -99,14 +111,9 @@ void StoreCache::CloseStores()
 void StoreCache::RemoveStore(const std::string &intention)
 {
     ZLOGI("RemoveStore, intention:%{public}s", intention.c_str());
-    int foregroundUserId = 0;
-    if (!DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId)) {
-        ZLOGE("QueryForegroundUserId failed.");
-        return;
-    }
-    std::string key = intention;
-    key.append(std::to_string(foregroundUserId));
-    stores_.Erase(key);
+    stores_.EraseIf([&intention](auto &key, std::shared_ptr<Store> &) {
+        return key.compare(0, intention.size(), intention) == 0;
+    });
 }
 
 bool StoreCache::IsValidIntention(const std::string &intention)

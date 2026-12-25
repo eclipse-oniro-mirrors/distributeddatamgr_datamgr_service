@@ -123,7 +123,7 @@ void UdmfRunTimeStoreTest::GetRandomValue(std::vector<uint8_t>& value, uint32_t 
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutEntries001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -159,7 +159,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutEntries001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutEntries002, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -192,7 +192,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutEntries002, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutEntries003, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -226,7 +226,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutEntries003, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutEntries004, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -267,7 +267,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutEntries004, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutEntries005, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -313,7 +313,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutEntries005, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, DeleteEntries001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_EQ(true, result);
 
@@ -354,7 +354,7 @@ HWTEST_F(UdmfRunTimeStoreTest, DeleteEntries001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, DeleteEntries002, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Key key;
@@ -401,7 +401,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Init, TestSize.Level1)
     auto uuid = DeviceManagerAdapter::GetInstance().GetUuidByNetworkId(EMPTY_DEVICE_ID);
     EXPECT_TRUE(uuid.empty());
     dvInfo.uuid = EMPTY_DEVICE_ID;
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 }
@@ -414,7 +414,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Init, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, Get001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -442,7 +442,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Get001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, Get002, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -474,7 +474,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Get002, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, GetDetailsFromUData, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -513,7 +513,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetDetailsFromUData, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, GetDetailsFromUData01, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -558,7 +558,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetDetailsFromUData01, TestSize.Level1)
 HWTEST_F(UdmfRunTimeStoreTest, Sync01, TestSize.Level1)
 {
     std::vector<std::string> devices = {"device"};
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Status ret = store->Sync(devices);
@@ -574,7 +574,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Sync01, TestSize.Level1)
 HWTEST_F(UdmfRunTimeStoreTest, Sync02, TestSize.Level1)
 {
     std::vector<std::string> devices = { };
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Status ret = store->Sync(devices);
@@ -591,7 +591,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Sync03, TestSize.Level1)
 {
     std::vector<std::string> devices = { "device" };
     ProcessCallback callback;
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Status ret = store->Sync(devices, callback);
@@ -608,7 +608,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Sync04, TestSize.Level1)
 {
     std::vector<std::string> devices = { };
     ProcessCallback callback;
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Status ret = store->Sync(devices, callback);
@@ -624,7 +624,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Sync04, TestSize.Level1)
 HWTEST_F(UdmfRunTimeStoreTest, Clear01, TestSize.Level1)
 {
     static constexpr const char *DATA_PREFIX = "udmf://";
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Status ret = store->Clear();
@@ -639,7 +639,7 @@ HWTEST_F(UdmfRunTimeStoreTest, Clear01, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, GetSummary, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Summary summary;
@@ -667,7 +667,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummary, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, GetSummaryMiss001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -686,7 +686,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummaryMiss001, TestSize.Level1)
  */
 HWTEST_F(UdmfRunTimeStoreTest, GetSummary_LegacyDragWithoutSummary_AggregatesEntries, TestSize.Level1)
 {
-    RuntimeStore store(STORE_ID);
+    RuntimeStore store(STORE_ID, 100);
     ASSERT_TRUE(store.Init());
     UnifiedKey key(STORE_ID, BUNDLE_NAME, PreProcessUtils::GenerateId());
     Runtime runtime { .key = key };
@@ -735,7 +735,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummaryMissTempUData001, TestSize.Level1)
     inputData.SetRuntime(runtime);
     inputData.SetRecords({ record });
 
-    auto store = std::make_shared<RuntimeStore>("DataHub");
+    auto store = std::make_shared<RuntimeStore>("DataHub", 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -760,7 +760,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetSummaryMissTempUData001, TestSize.Level1)
  */
 HWTEST_F(UdmfRunTimeStoreTest, GetSummaryVersion2EmptyExtensions001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -805,7 +805,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutSummaryTempUData001, TestSize.Level1)
     inputData.SetRuntime(runtime);
     inputData.SetRecords({ record });
 
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -838,7 +838,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetRuntime001, TestSize.Level1)
     inputData.SetRuntime(runtime);
     auto key = inputData.GetRuntime()->key.GetUnifiedKey();
 
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     auto status = store->PutRuntime(key, *inputData.GetRuntime());
@@ -866,7 +866,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetRuntime002, TestSize.Level1)
     inputData.SetRuntime(runtime);
     auto key = inputData.GetRuntime()->key.GetUnifiedKey();
 
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -884,9 +884,9 @@ HWTEST_F(UdmfRunTimeStoreTest, GetRuntime002, TestSize.Level1)
 HWTEST_F(UdmfRunTimeStoreTest, MarkWhenCorrupted001, TestSize.Level1)
 {
     DistributedDB::DBStatus status = DistributedDB::DBStatus::OK;
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->MarkWhenCorrupted(status);
-    EXPECT_FALSE(store->isCorrupted_->load());
+    EXPECT_FALSE(store->isCorrupted_);
 }
 
 /**
@@ -898,9 +898,9 @@ HWTEST_F(UdmfRunTimeStoreTest, MarkWhenCorrupted001, TestSize.Level1)
 HWTEST_F(UdmfRunTimeStoreTest, MarkWhenCorrupted002, TestSize.Level1)
 {
     DistributedDB::DBStatus status = DistributedDB::DBStatus::INVALID_PASSWD_OR_CORRUPTED_DB;
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->MarkWhenCorrupted(status);
-    EXPECT_TRUE(store->isCorrupted_->load());
+    EXPECT_TRUE(store->isCorrupted_);
 }
 
 /**
@@ -911,7 +911,7 @@ HWTEST_F(UdmfRunTimeStoreTest, MarkWhenCorrupted002, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, SetRemotePullStartNotify001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     EXPECT_FALSE(store->hasRegisterPullNotify_);
     auto ret = store->SetRemotePullStartNotify();
@@ -929,7 +929,7 @@ HWTEST_F(UdmfRunTimeStoreTest, SetRemotePullStartNotify001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, RegisterDataChangedObserver001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     auto ret = store->RegisterDataChangedObserver("dataHub");
     EXPECT_EQ(ret, E_ERROR);
@@ -946,7 +946,7 @@ HWTEST_F(UdmfRunTimeStoreTest, RegisterDataChangedObserver001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, UnRegisterAllObserver001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     EXPECT_EQ(0, store->observers_.size());
     store->UnRegisterAllObserver();
@@ -968,7 +968,7 @@ HWTEST_F(UdmfRunTimeStoreTest, UnRegisterAllObserver001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutDelayData001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     UnifiedData data;
     Runtime runtime;
@@ -992,7 +992,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutDelayData001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PutDelayData002, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     UnifiedData data;
     DataLoadInfo info;
@@ -1008,7 +1008,7 @@ HWTEST_F(UdmfRunTimeStoreTest, PutDelayData002, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, PushSync001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     store->Init();
     std::vector<std::string> devices;
     auto ret = store->PushSync(devices);
@@ -1039,7 +1039,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetBatchRuntime001, TestSize.Level1)
     inputData.SetRecords({record});
     auto key = inputData.GetRuntime()->key.GetUnifiedKey();
 
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Summary summary;
@@ -1061,7 +1061,7 @@ HWTEST_F(UdmfRunTimeStoreTest, GetBatchRuntime001, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, GetBatchRuntime002, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
 
@@ -1091,7 +1091,7 @@ HWTEST_F(UdmfRunTimeStoreTest, OnTimeout001, TestSize.Level1)
     inputData.SetRuntime(yesterdayRunTime);
     inputData.SetRecords({record});
 
-    auto store = std::make_shared<RuntimeStore>("DataHub");
+    auto store = std::make_shared<RuntimeStore>("DataHub", 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Summary summary;
@@ -1137,7 +1137,7 @@ HWTEST_F(UdmfRunTimeStoreTest, OnTimeout002, TestSize.Level1)
     inputData.SetRecords({record});
 
     LifeCycleManager::GetInstance().InsertUdKey(123, udKey1.GetUnifiedKey());
-    auto store = std::make_shared<RuntimeStore>("drag");
+    auto store = std::make_shared<RuntimeStore>("drag", 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     Summary summary;
@@ -1174,7 +1174,7 @@ HWTEST_F(UdmfRunTimeStoreTest, OnTimeout002, TestSize.Level1)
 */
 HWTEST_F(UdmfRunTimeStoreTest, OnStart001, TestSize.Level1)
 {
-    auto store = std::make_shared<RuntimeStore>("drag");
+    auto store = std::make_shared<RuntimeStore>("drag", 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     UnifiedKey udKey("drag", "com.test", "111");
@@ -1197,6 +1197,44 @@ HWTEST_F(UdmfRunTimeStoreTest, OnStart001, TestSize.Level1)
     status = LifeCycleManager::GetInstance().OnStart();
     EXPECT_EQ(E_OK, status);
     EXPECT_EQ(0, LifeCycleManager::GetInstance().udKeys_.Size());
+}
+
+/**
+ * @tc.name: CrossUserIsolation001
+ * @tc.desc: Stores built for different users are isolated by the saved metadata user; data written by one user
+ *           cannot be read back by the other.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfRunTimeStoreTest, CrossUserIsolation001, TestSize.Level1)
+{
+    auto storeA = std::make_shared<RuntimeStore>("crossUserStore", 100);
+    auto storeB = std::make_shared<RuntimeStore>("crossUserStore", 101);
+    ASSERT_TRUE(storeA->Init());
+    ASSERT_TRUE(storeB->Init());
+
+    Key keyA = { 'A', '_', 'k', 'e', 'y' };
+    Value valueA = { 'A', '_', 'd', 'a', 't', 'a' };
+    EXPECT_EQ(E_OK, storeA->PutEntries({ Entry{ keyA, valueA } }));
+
+    std::vector<Entry> entriesB;
+    EXPECT_EQ(E_OK, storeB->GetEntries("A_", entriesB));
+    EXPECT_TRUE(entriesB.empty());
+
+    Key keyB = { 'B', '_', 'k', 'e', 'y' };
+    Value valueB = { 'B', '_', 'd', 'a', 't', 'a' };
+    EXPECT_EQ(E_OK, storeB->PutEntries({ Entry{ keyB, valueB } }));
+
+    std::vector<Entry> entriesA;
+    EXPECT_EQ(E_OK, storeA->GetEntries("B_", entriesA));
+    EXPECT_TRUE(entriesA.empty());
+
+    std::vector<Entry> entriesAOwn;
+    EXPECT_EQ(E_OK, storeA->GetEntries("A_", entriesAOwn));
+    EXPECT_EQ(1u, entriesAOwn.size());
+
+    EXPECT_EQ(E_OK, storeA->Delete("A_"));
+    EXPECT_EQ(E_OK, storeB->Delete("B_"));
 }
 
 }; // namespace DistributedDataTest

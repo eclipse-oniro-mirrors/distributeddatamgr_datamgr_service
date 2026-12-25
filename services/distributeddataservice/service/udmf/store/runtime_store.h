@@ -29,7 +29,7 @@ using DevNameMap = std::map<std::string, std::string>;
 using DevSyncProcessMap = std::map<std::string, DistributedDB::DeviceSyncProcess>;
 class RuntimeStore final : public Store, public std::enable_shared_from_this<RuntimeStore> {
 public:
-    explicit RuntimeStore(const std::string &storeId);
+    explicit RuntimeStore(const std::string &storeId, int userId);
     ~RuntimeStore();
     Status Put(const UnifiedData &unifiedData, Summary &summary) override;
     Status Get(const std::string &key, UnifiedData &unifiedData) override;
@@ -61,6 +61,7 @@ private:
     std::shared_ptr<DistributedDB::KvStoreDelegateManager> delegateManager_ = nullptr;
     std::shared_ptr<DistributedDB::KvStoreNbDelegate> kvStore_;
     std::string storeId_;
+    int userId_ = -1;
     void SetDelegateManager(const std::string &dataDir, const std::string &appId, const std::string &userId);
     bool SaveMetaData();
     Status GetEntries(const std::string &dataPrefix, std::vector<DistributedDB::Entry> &entries);
