@@ -77,7 +77,8 @@ std::string AuditHelper::BuildAuditData(const AuditEvent &event)
         auto entries = event.readEntries(i);
         auto record = nlohmann::json::object();
         size_t available = remaining - separator;
-        if (entries && DragDataEncoder::EncodeEntries(*entries, record, available) == DragDataEncoder::Status::INVALID) {
+        if (entries &&
+            DragDataEncoder::EncodeEntries(*entries, record, available) == DragDataEncoder::Status::INVALID) {
             ZLOGE("Invalid drag audit object graph");
             return {};
         }

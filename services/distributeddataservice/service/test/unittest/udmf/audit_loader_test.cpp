@@ -23,6 +23,10 @@ using namespace testing::ext;
 
 namespace OHOS::UDMF {
 namespace {
+constexpr uint32_t SOURCE_ID = 17;
+constexpr uint32_t TARGET_ID = 19;
+constexpr int32_t USER_ID = 100;
+
 struct AuditHelperMock : IAuditHelper {
     AuditEvent last;
     int reports = 0;
@@ -110,11 +114,11 @@ public:
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_OpenFailure_RetriesNextCall, TestSize.Level1)
 {
     library.openFails = true;
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(pool->attempts, 0);
     EXPECT_EQ(library.closes, 0);
     library.openFails = false;
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(library.opens, 2);
     EXPECT_EQ(pool->attempts, 1);
 }
@@ -128,7 +132,7 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_OpenFailure_RetriesNextCall, Test
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_MissingSymbol_ClosesHandle, TestSize.Level1)
 {
     library.symbolMissing = true;
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(library.closes, 1);
     EXPECT_EQ(library.creations, 0);
     EXPECT_EQ(pool->attempts, 0);
@@ -143,7 +147,7 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_MissingSymbol_ClosesHandle, TestS
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_NullFactoryResult_SkipsTask, TestSize.Level1)
 {
     library.helper.reset();
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(library.creations, 1);
     EXPECT_EQ(pool->attempts, 0);
 }
@@ -156,10 +160,10 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_NullFactoryResult_SkipsTask, Test
  */
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_ExecutorUnavailable_DoesNotReport, TestSize.Level1)
 {
-    loader.ReportDragAuditEvent(data, 100, 19, nullptr);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, nullptr);
     ASSERT_EQ(library.creations, 1);
     pool->reject = true;
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(library.opens, 1);
     EXPECT_EQ(library.creations, 1);
     EXPECT_EQ(pool->attempts, 1);
@@ -176,20 +180,20 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_ExecutorUnavailable_DoesNotReport
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_DeferredTask_PreservesRecords, TestSize.Level1)
 {
     Runtime runtime{};
-    runtime.tokenId = 17;
+    runtime.tokenId = SOURCE_ID;
     data.SetRuntime(runtime);
     auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string("drag"));
     data.SetRecords({ record, nullptr });
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     data.SetRecords({});
     EXPECT_EQ(library.helper->reports, 0);
     ASSERT_TRUE(pool->pending);
     pool->pending();
     ASSERT_EQ(library.helper->reports, 1);
     const auto &event = library.helper->last;
-    EXPECT_EQ(event.sourceTokenId, 17U);
-    EXPECT_EQ(event.targetTokenId, 19U);
-    EXPECT_EQ(event.userId, 100);
+    EXPECT_EQ(event.sourceTokenId, SOURCE_ID);
+    EXPECT_EQ(event.targetTokenId, TARGET_ID);
+    EXPECT_EQ(event.userId, USER_ID);
     ASSERT_EQ(event.recordCount, 2U);
     ASSERT_TRUE(event.readEntries);
     auto entries = event.readEntries(0);
@@ -209,10 +213,10 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_DeferredTask_PreservesRecords, Te
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_TempDecodeFailed_SkipsReport, TestSize.Level1)
 {
     TempUDataLoader::temporary = true;
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     ASSERT_TRUE(pool->pending);
     pool->pending();
-    EXPECT_EQ(TempUDataLoader::decodedUser, 100);
+    EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
     EXPECT_EQ(library.helper->reports, 0);
 }
 
@@ -226,10 +230,10 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_TempDecoded_UsesRestoredRecord, T
 {
     TempUDataLoader::temporary = true;
     TempUDataLoader::restored = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string("restored"));
-    loader.ReportDragAuditEvent(data, 100, 19, pool);
+    loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     ASSERT_TRUE(pool->pending);
     pool->pending();
-    EXPECT_EQ(TempUDataLoader::decodedUser, 100);
+    EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
     ASSERT_EQ(library.helper->reports, 1);
     const auto &event = library.helper->last;
     EXPECT_EQ(event.sourceTokenId, 0U);

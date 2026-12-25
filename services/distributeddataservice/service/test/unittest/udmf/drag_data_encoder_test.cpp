@@ -61,7 +61,8 @@ HWTEST_F(DragDataEncoderTest, EncodeEntries_MixedValues_ChargesSerializedBytes, 
         { "b\n", std::vector<uint8_t>{ 0, 9, 10, 99, 100, 255 } }, { "c", nested }, { "d", std::shared_ptr<Object>{} },
         { "e", std::shared_ptr<AAFwk::Want>{} }, { "f", -1.25 }, { "g", std::numeric_limits<int32_t>::max() } };
     Json output;
-    for (size_t budget = 2; budget <= 256; ++budget) {
+    constexpr size_t SMALL_BUDGET_LIMIT = 256;
+    for (size_t budget = OBJECT_BYTES; budget <= SMALL_BUDGET_LIMIT; ++budget) {
         SCOPED_TRACE(budget);
         size_t remaining = budget;
         ASSERT_EQ(EncodeEntries(entries, output, remaining), Status::COMPLETE);
@@ -105,9 +106,10 @@ HWTEST_F(DragDataEncoderTest, EncodeEntries_Utf8AtLimit_RefundsIncompleteCharact
 {
     const size_t limit = MAX_CONTENT_BYTES;
     const size_t overhead = Json({ { "text", "" } }).dump().size();
-    const std::string prefix(limit - overhead - 3, 'x');
+    constexpr size_t partialBytes = sizeof("😀") - 2;
+    const std::string prefix(limit - overhead - partialBytes, 'x');
     const Entries entries = { { "text", prefix + "😀" } };
-    for (size_t budget = limit - 3; budget <= limit + 1; ++budget) {
+    for (size_t budget = limit - partialBytes; budget <= limit + 1; ++budget) {
         size_t remaining = budget;
         Json output;
         ASSERT_EQ(EncodeEntries(entries, output, remaining), Status::COMPLETE);
@@ -126,12 +128,13 @@ HWTEST_F(DragDataEncoderTest, EncodeEntries_NestedBinaryAtLimit_MatchesSerialize
 {
     std::vector<uint8_t> bytes;
     for (size_t i = 0; i < MAX_CONTENT_BYTES; ++i) {
-        bytes.push_back(static_cast<uint8_t>(i % 256));
+        bytes.push_back(static_cast<uint8_t>(i));
     }
     auto nested = std::make_shared<Object>();
     nested->value_["bytes"] = bytes;
     const Entries entries = { { "a", std::string("中文\n") }, { "b", nested } };
-    for (size_t budget = MAX_CONTENT_BYTES - 4; budget <= MAX_CONTENT_BYTES + 4; ++budget) {
+    constexpr size_t margin = sizeof(",255") - 1;
+    for (size_t budget = MAX_CONTENT_BYTES - margin; budget <= MAX_CONTENT_BYTES + margin; ++budget) {
         SCOPED_TRACE(budget);
         size_t remaining = budget;
         Json output;
@@ -192,7 +195,7 @@ HWTEST_F(DragDataEncoderTest, EncodeEntries_MultipleWantEntities_KeepsWholeItems
     const auto withoutParams = partial;
     partial["w"]["entities"].erase(2);
     const size_t twoEntities = partial.dump().size();
-    for (size_t budget = 2; budget <= fullSize; ++budget) {
+    for (size_t budget = OBJECT_BYTES; budget <= fullSize; ++budget) {
         SCOPED_TRACE(budget);
         remaining = budget;
         Json output;

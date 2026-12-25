@@ -20,6 +20,12 @@
 #include "want.h"
 using namespace testing::ext;
 namespace OHOS::UDMF {
+constexpr uint32_t SOURCE_ID = 17;
+constexpr uint32_t TARGET_ID = 19;
+constexpr int32_t SMALL_VALUE = 7;
+constexpr size_t ESCAPED_NUL_BYTES = sizeof(R"(\u0000)") - 1;
+constexpr size_t OVERSIZED_NUL_COUNT = DRAG_AUTH_MAX_CONTENT_BYTES / ESCAPED_NUL_BYTES + 1;
+
 class UdmfDragAuthEncoderTest : public testing::Test {};
 /**
  * @tc.name: Build_RealUnifiedData_PreservesIdentityAndAllEntries
@@ -36,14 +42,14 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_RealUnifiedData_PreservesIdentityAndAllE
     extra->value_["count"] = int64_t(42);
     record->AddEntry("application.test.extra", extra);
     data->AddRecord(record);
-    DragAuthContext context{ true, 17, 19, data };
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, data };
     DragAuthEvent event;
     ASSERT_EQ(CreateDragAuthEventBuilder()->Build(context, event), AuthBuildStatus::SUCCESS);
     EXPECT_EQ(event.eventId, DRAG_AUTH_EVENT_ID);
     EXPECT_EQ(event.version, "1.0");
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
-    EXPECT_EQ(json["sourceTokenId"], 17);
-    EXPECT_EQ(json["targetTokenId"], 19);
+    EXPECT_EQ(json["sourceTokenId"], SOURCE_ID);
+    EXPECT_EQ(json["targetTokenId"], TARGET_ID);
     ASSERT_EQ(json["content"]["entries"].size(), 1u);
     const auto &entries = json["content"]["entries"][0]["entries"];
     EXPECT_EQ(entries[record->GetUtdId()][VALUE_TYPE], "hello\"\n");
@@ -59,8 +65,9 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_RealUnifiedData_PreservesIdentityAndAllE
 HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidUtf8Expansion_RejectsOversizedRecord, TestSize.Level1)
 {
     auto data = std::make_shared<UnifiedData>();
-    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(5000, '\xFF')));
-    DragAuthContext context{ true, 17, 19, data };
+    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT,
+        std::string(DRAG_AUTH_MAX_CONTENT_BYTES / 2, '\xFF')));
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, data };
     DragAuthEvent event;
     EXPECT_EQ(CreateDragAuthEventBuilder()->Build(context, event), AuthBuildStatus::INVALID_ENCODING);
     EXPECT_TRUE(event.jsonContent.empty());
@@ -79,7 +86,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_ExactProductionBudget_OneExtraByteIsTrun
         data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(length, 'x')));
         return data;
     };
-    DragAuthContext context{ true, 17, 19, makeData(0) };
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, makeData(0) };
     auto builder = CreateDragAuthEventBuilder();
     DragAuthEvent event;
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
@@ -112,7 +119,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_BinaryAndNullValues_PreservesContent, Te
     auto data = std::make_shared<UnifiedData>();
     auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->AddRecord(record);
-    DragAuthContext context{ true, 17, 19, data };
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, data };
     DragAuthEvent event;
     ASSERT_EQ(CreateDragAuthEventBuilder()->Build(context, event), AuthBuildStatus::SUCCESS);
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
@@ -130,7 +137,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_BinaryAndNullValues_PreservesContent, Te
 HWTEST_F(UdmfDragAuthEncoderTest, Build_NullOrLargeRecord_RejectsNullAndTruncatesLarge, TestSize.Level1)
 {
     auto builder = CreateDragAuthEventBuilder();
-    DragAuthContext context{ true, 17, 19, nullptr };
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, nullptr };
     DragAuthEvent event{ 0, "old", "old" };
     EXPECT_EQ(builder->Build(context, event), AuthBuildStatus::INVALID_DATA);
     auto data = std::make_shared<UnifiedData>();
@@ -167,7 +174,8 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
     auto data = std::make_shared<UnifiedData>();
     data->AddRecord(record);
     DragAuthEvent event;
-    ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     const auto &value = json["content"]["entries"][0]["entries"][record->GetUtdId()];
     auto expected = DistributedData::Serializable::json::parse(want->ToString());
@@ -195,7 +203,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMapAtBudgetBoundary_KeepsOnlyComple
     data->AddRecord(record);
     auto builder = CreateDragAuthEventBuilder();
     DragAuthEvent event;
-    DragAuthContext context{ true, 17, 19, data };
+    DragAuthContext context{ true, SOURCE_ID, TARGET_ID, data };
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
     ASSERT_LT(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
     auto available = DRAG_AUTH_MAX_CONTENT_BYTES - event.jsonContent.size();
@@ -205,13 +213,13 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMapAtBudgetBoundary_KeepsOnlyComple
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     EXPECT_EQ(json["content"]["entries"][0]["entries"][record->GetUtdId()]["pixels"], "[PixelMap]");
     object->value_["a"] = std::string(available + 1, 'x');
-    object->value_["z"] = int32_t(7);
+    object->value_["z"] = SMALL_VALUE;
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
     json = DistributedData::Serializable::json::parse(event.jsonContent);
     const auto &entries = json["content"]["entries"][0]["entries"][record->GetUtdId()];
     EXPECT_TRUE(entries.contains("a"));
     EXPECT_FALSE(entries.contains("pixels"));
-    EXPECT_EQ(entries.at("z"), 7);
+    EXPECT_EQ(entries.at("z"), SMALL_VALUE);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
 }
 
@@ -228,7 +236,8 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_MultipleRecords_AggregateLimitKeepsPrefi
     data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(6000, 'a')));
     data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(6000, 'b')));
     DragAuthEvent event{ 0, "old", "unchanged" };
-    EXPECT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(CreateDragAuthEventBuilder()->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
     auto preview = DistributedData::Serializable::json::parse(event.jsonContent);
     EXPECT_EQ(preview["content"]["entries"].size(), 2u);
@@ -244,16 +253,17 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_MultipleRecords_AggregateLimitKeepsPrefi
 HWTEST_F(UdmfDragAuthEncoderTest, Build_EscapingExpansion_UsesSerializedByteLimit, TestSize.Level1)
 {
     auto data = std::make_shared<UnifiedData>();
-    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(2000, '\0')));
+    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(OVERSIZED_NUL_COUNT, '\0')));
     DragAuthEvent event{ 0, "old", "unchanged" };
-    EXPECT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(CreateDragAuthEventBuilder()->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     ASSERT_EQ(json["content"]["entries"].size(), 1u);
     auto preview = json["content"]["entries"][0]["entries"][data->GetRecords()[0]->GetUtdId()][VALUE_TYPE];
     ASSERT_TRUE(preview.is_string());
-    EXPECT_LT(preview.get<std::string>().size(), 2000u);
-    EXPECT_LT(DRAG_AUTH_MAX_CONTENT_BYTES - event.jsonContent.size(), 6u);
+    EXPECT_LT(preview.get<std::string>().size(), OVERSIZED_NUL_COUNT);
+    EXPECT_LT(DRAG_AUTH_MAX_CONTENT_BYTES - event.jsonContent.size(), ESCAPED_NUL_BYTES);
 }
 /**
  * @tc.name: Build_InvalidRecordsAndMetadata_FailsWithoutPartialEvent
@@ -268,15 +278,17 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidRecordsAndMetadata_FailsWithoutPa
     auto data = std::make_shared<UnifiedData>();
     data->SetRecords({ nullptr });
     DragAuthEvent event{ 0, "old", "unchanged" };
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::INVALID_DATA);
+    EXPECT_EQ(builder->Build({ true, SOURCE_ID, TARGET_ID, data }, event), AuthBuildStatus::INVALID_DATA);
     auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string("content"));
     record->SetUtdId(std::string(DRAG_AUTH_MAX_CONTENT_BYTES + 1, 't'));
     data->SetRecords({ record });
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(builder->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
     record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string("x"));
     data->SetRecords(std::vector<std::shared_ptr<UnifiedRecord>>(DRAG_AUTH_MAX_CONTENT_BYTES / 2 + 1, record));
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(builder->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
 }
 /**
@@ -290,18 +302,19 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_DeepObjectsAndEscapedKeys_TruncatesKeyAn
 {
     auto data = std::make_shared<UnifiedData>();
     auto object = std::make_shared<Object>();
-    object->value_[std::string(2000, '\0')] = std::string("value");
-    object->value_["z"] = int32_t(7);
+    object->value_[std::string(OVERSIZED_NUL_COUNT, '\0')] = std::string("value");
+    object->value_["z"] = SMALL_VALUE;
     auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->SetRecords({ record });
     DragAuthEvent event{ 0, "old", "unchanged" };
     auto builder = CreateDragAuthEventBuilder();
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(builder->Build({ true, SOURCE_ID, TARGET_ID, data }, event),
+        AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     const auto &kept = json["content"]["entries"][0]["entries"][record->GetUtdId()];
     ASSERT_EQ(kept.size(), 1u);
-    EXPECT_EQ(kept.at("z"), 7);
+    EXPECT_EQ(kept.at("z"), SMALL_VALUE);
     object = std::make_shared<Object>();
     auto node = object;
     for (size_t i = 0; i < 66; ++i) {
@@ -311,7 +324,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_DeepObjectsAndEscapedKeys_TruncatesKeyAn
     }
     record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->SetRecords({ record });
-    EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::INVALID_ENCODING);
+    EXPECT_EQ(builder->Build({ true, SOURCE_ID, TARGET_ID, data }, event), AuthBuildStatus::INVALID_ENCODING);
 }
 
 namespace {
@@ -497,7 +510,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidUtf8_RejectsInsteadOfReplacing, T
     object->value_["z"] = std::string("x\xFF");
     data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object));
     DragAuthEvent event{ 1, "old", "unchanged" };
-    auto status = CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event);
+    auto status = CreateDragAuthEventBuilder()->Build({ true, SOURCE_ID, TARGET_ID, data }, event);
     EXPECT_EQ(status, AuthBuildStatus::INVALID_ENCODING);
     EXPECT_EQ(event.jsonContent, "unchanged");
 }

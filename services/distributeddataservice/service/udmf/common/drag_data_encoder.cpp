@@ -28,13 +28,19 @@ namespace OHOS::UDMF::DragDataEncoder {
 namespace {
 constexpr size_t MAX_OBJECT_DEPTH = 64;
 constexpr size_t QUOTE_BYTES = 2;
+constexpr size_t MEMBER_SEPARATOR_BYTES = 2; // Comma and colon.
+constexpr size_t SHORT_ESCAPE_BYTES = sizeof(R"(\n)") - 1;
+constexpr size_t UNICODE_ESCAPE_BYTES = sizeof(R"(\u0000)") - 1;
+constexpr unsigned char FIRST_PRINTABLE = 0x20;
+constexpr uint8_t UTF8_PREFIX_MASK = 0xC0;
+constexpr uint8_t UTF8_CONTINUATION = 0x80;
 
 size_t EscapedByteCost(unsigned char ch)
 {
     if (ch == '"' || ch == '\\' || ch == '\b' || ch == '\f' || ch == '\n' || ch == '\r' || ch == '\t') {
-        return 2;
+        return SHORT_ESCAPE_BYTES;
     }
-    return ch < 0x20 ? 6 : 1;
+    return ch < FIRST_PRINTABLE ? UNICODE_ESCAPE_BYTES : 1;
 }
 
 // The caller reserves both quotes. Back up if the budget splits a UTF-8 character.
@@ -49,7 +55,8 @@ size_t TextPrefixLength(const std::string &value, size_t &available)
         available -= cost;
         ++end;
     }
-    while (end > 0 && end < value.size() && (static_cast<uint8_t>(value[end]) & 0xC0U) == 0x80U) {
+    while (end > 0 && end < value.size() &&
+        (static_cast<uint8_t>(value[end]) & UTF8_PREFIX_MASK) == UTF8_CONTINUATION) {
         --end;
         ++available; // Each byte of a multibyte character costs one byte in UTF-8 JSON.
     }
@@ -58,10 +65,12 @@ size_t TextPrefixLength(const std::string &value, size_t &available)
 
 size_t BinaryPrefixLength(const std::vector<uint8_t> &bytes, size_t &available)
 {
+    constexpr uint8_t TWO_DIGITS = 10;
+    constexpr uint8_t THREE_DIGITS = 100;
     size_t length = 0;
     for (uint8_t byte : bytes) {
         // Compact JSON represents each byte as a decimal integer separated by commas.
-        size_t cost = 1 + (byte >= 10) + (byte >= 100) + (length != 0);
+        size_t cost = 1 + (byte >= TWO_DIGITS) + (byte >= THREE_DIGITS) + (length != 0);
         if (cost > available) {
             break;
         }
@@ -102,7 +111,7 @@ public:
         output = Json::object();
         remaining -= OBJECT_BYTES;
         for (const auto &[key, value] : entries) {
-            size_t separators = output.empty() ? 1 : 2; // Colon and optional comma.
+            size_t separators = output.empty() ? 1 : MEMBER_SEPARATOR_BYTES;
             // The smallest member has an empty key and a one-digit value.
             if (remaining < separators + QUOTE_BYTES + 1) {
                 break;
@@ -210,7 +219,7 @@ private:
             { "type", want.GetType() }, { "flags", want.GetFlags() }, { "uri", want.GetUriString() },
             { "element", { { "uri", want.GetElement().GetURI() } } } };
         for (auto it = fields.begin(); it != fields.end(); ++it) {
-            size_t overhead = SerializedSize(it.key()) + 2; // Comma and colon.
+            size_t overhead = SerializedSize(it.key()) + MEMBER_SEPARATOR_BYTES;
             if (overhead >= remaining || (it->is_string() && overhead + QUOTE_BYTES > remaining)) {
                 continue;
             }

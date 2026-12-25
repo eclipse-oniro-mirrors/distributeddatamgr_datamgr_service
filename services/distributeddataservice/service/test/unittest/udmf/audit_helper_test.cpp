@@ -34,11 +34,16 @@ using namespace OHOS::UDMF;
 using namespace OHOS;
 
 namespace OHOS::Test {
+constexpr uint32_t SOURCE_ID = 17;
+constexpr uint32_t TARGET_ID = 19;
+constexpr int32_t USER_ID = 100;
+constexpr size_t AUDIT_LIMIT = 10 * 1024;
+constexpr size_t DEPTH_LIMIT = 64;
 
 static nlohmann::json BuildAuditRecord(const AuditEntries &entries)
 {
     auto data = std::make_shared<AuditEntries>(entries);
-    AuditEvent event{ 17, 19, 100, 1, [data](size_t) { return data; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [data](size_t) { return data; } };
     return nlohmann::json::parse(AuditHelper::BuildAuditData(event)).at("content").at("entries").at(0);
 }
 
@@ -290,7 +295,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson001, TestSize.Level1)
     details.insert(std::make_pair("key2", int32_t(456)));
     text->SetDetails(details);
 
-    AuditEvent event{ 17, 19, 100, 1, [text](size_t) { return text->GetEntries(); } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [text](size_t) { return text->GetEntries(); } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
@@ -311,7 +316,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson002, TestSize.Level1)
     plainText->SetContent("test content");
     plainText->SetAbstract("test abstract");
 
-    AuditEvent event{ 17, 19, 100, 1, [plainText](size_t) { return plainText->GetEntries(); } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [plainText](size_t) { return plainText->GetEntries(); } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
@@ -332,7 +337,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson003, TestSize.Level1)
     file->SetUri("file:///data/test.txt");
     file->SetRemoteUri("file:///data/remote/test.txt");
 
-    AuditEvent event{ 17, 19, 100, 1, [file](size_t) { return file->GetEntries(); } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [file](size_t) { return file->GetEntries(); } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
@@ -354,7 +359,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson004, TestSize.Level1)
     std::vector<uint8_t> rawData = {0x01, 0x02, 0x03, 0x04};
     appRecord->SetRawData(rawData);
 
-    AuditEvent event{ 17, 19, 100, 1, [appRecord](size_t) { return appRecord->GetEntries(); } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [appRecord](size_t) { return appRecord->GetEntries(); } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
@@ -451,7 +456,7 @@ HWTEST_F(AuditHelperTest, ConvertObjectToJson001, TestSize.Level1)
 
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["object"] = object;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0]["object"];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.contains("key1"));
@@ -472,15 +477,16 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ValidRecords_PublishesOrderedEven
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["text"] = std::string("drag");
     AuditHelper helper;
-    helper.ReportDragAuditEvent({ 17, 19, 100, 2, [entries](size_t i) { return i == 0 ? entries : nullptr; } });
+    helper.ReportDragAuditEvent(
+        { SOURCE_ID, TARGET_ID, USER_ID, 2, [entries](size_t i) { return i == 0 ? entries : nullptr; } });
 
     ASSERT_EQ(publication.calls, 1);
     EXPECT_TRUE(publication.ordered);
     EXPECT_EQ(publication.action, "usual.event.DRAG_AUDIT");
     const auto data = nlohmann::json::parse(publication.payload);
-    EXPECT_EQ(data.at("sourceTokenId"), 17);
-    EXPECT_EQ(data.at("targetTokenId"), 19);
-    EXPECT_EQ(data.at("userId"), 100);
+    EXPECT_EQ(data.at("sourceTokenId"), SOURCE_ID);
+    EXPECT_EQ(data.at("targetTokenId"), TARGET_ID);
+    EXPECT_EQ(data.at("userId"), USER_ID);
     EXPECT_GT(data.at("happenTime").get<int64_t>(), 0);
     const auto &records = data.at("content").at("entries");
     ASSERT_EQ(records.size(), 2U);
@@ -496,10 +502,12 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ValidRecords_PublishesOrderedEven
  */
 HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedContent, TestSize.Level1)
 {
+    constexpr size_t RECORD_COUNT = 3;
+    constexpr int32_t VALUE_STEP = 100;
     auto readEntries = [](size_t index) {
         auto details = std::make_shared<Object>();
         details->value_["key1"] = "entry_value_" + std::to_string(index);
-        details->value_["key2"] = static_cast<int32_t>(index * 100);
+        details->value_["key2"] = static_cast<int32_t>(index * VALUE_STEP);
         auto record = std::make_shared<Object>();
         record->value_["type"] = static_cast<int32_t>(index + 1);
         record->value_["index"] = static_cast<int32_t>(index);
@@ -510,12 +518,12 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
         return entries;
     };
     AuditHelper helper;
-    helper.ReportDragAuditEvent({ 17, 19, 100, 3, readEntries });
+    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, RECORD_COUNT, readEntries });
 
     ASSERT_EQ(publication.calls, 1);
     const auto data = nlohmann::json::parse(publication.payload);
     const auto &records = data.at("content").at("entries");
-    ASSERT_EQ(records.size(), 3U);
+    ASSERT_EQ(records.size(), RECORD_COUNT);
     for (size_t i = 0; i < records.size(); ++i) {
         SCOPED_TRACE(i);
         const auto &record = records.at(i).at("record");
@@ -525,7 +533,7 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
         const auto &details = record.at("entries");
         EXPECT_EQ(details.at("key1"), "entry_value_" + std::to_string(i));
         EXPECT_TRUE(details.at("key2").is_number_integer());
-        EXPECT_EQ(details.at("key2"), i * 100);
+        EXPECT_EQ(details.at("key2"), i * VALUE_STEP);
     }
 }
 
@@ -539,7 +547,7 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_PublishFailure_DoesNotRetry, Test
 {
     publication.result = -1;
     AuditHelper helper;
-    helper.ReportDragAuditEvent({ 17, 19, 100, 0, nullptr });
+    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, 0, nullptr });
     ASSERT_EQ(publication.calls, 1);
     const auto data = nlohmann::json::parse(publication.payload);
     EXPECT_EQ(data.at("content").at("entries"), nlohmann::json::array());
@@ -554,7 +562,7 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_PublishFailure_DoesNotRetry, Test
 HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, TestSize.Level1)
 {
     AuditHelper helper;
-    helper.ReportDragAuditEvent({ 17, 19, 100, 1, nullptr });
+    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, 1, nullptr });
     EXPECT_EQ(publication.calls, 0);
 }
 
@@ -567,10 +575,10 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, T
 HWTEST_F(AuditHelperTest, BuildAuditData_InvalidUtf8Expansion_KeepsPreviousRecord, TestSize.Level1)
 {
     size_t reads = 0;
-    AuditEvent event{ 17, 19, 100, 3, [&reads](size_t i) {
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, [&reads](size_t i) {
                          ++reads;
                          auto entries = std::make_shared<AuditEntries>();
-                         (*entries)["text"] = i == 0 ? std::string("first") : std::string(5000, '\xFF');
+                         (*entries)["text"] = i == 0 ? std::string("first") : std::string(AUDIT_LIMIT / 2, '\xFF');
                          return entries;
                      } };
     const auto data = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
@@ -600,10 +608,11 @@ HWTEST_F(AuditHelperTest, MultiRecordLimitTest001, TestSize.Level1)
     }
 
     auto records = data.GetRecords();
-    AuditEvent event{ 17, 12345, 100, records.size(), [records](size_t i) { return records.at(i)->GetEntries(); } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, records.size(),
+        [records](size_t i) { return records.at(i)->GetEntries(); } };
     auto payload = AuditHelper::BuildAuditData(event);
     ASSERT_FALSE(payload.empty());
-    EXPECT_LE(payload.size(), 10u * 1024);
+    EXPECT_LE(payload.size(), AUDIT_LIMIT);
     EXPECT_FALSE(nlohmann::json::parse(payload)["content"]["entries"].empty());
 
     ZLOGI("MultiRecordLimitTest001 end.");
@@ -664,7 +673,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson_NullRecord_EmptyObject, TestSize.L
 {
     ZLOGI("ConvertRecordToJson_NullRecord_EmptyObject begin.");
 
-    AuditEvent event{ 17, 19, 100, 1, [](size_t) { return nullptr; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [](size_t) { return nullptr; } };
     auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.empty());
@@ -687,12 +696,12 @@ HWTEST_F(AuditHelperTest, BuildAuditData_SharedObjects_PreservesAuditSchema, Tes
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["one"] = child;
     (*entries)["two"] = child;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto payload = AuditHelper::BuildAuditData(event);
     auto root = nlohmann::json::parse(payload);
-    EXPECT_EQ(root["sourceTokenId"], 17);
-    EXPECT_EQ(root["targetTokenId"], 19);
-    EXPECT_EQ(root["userId"], 100);
+    EXPECT_EQ(root["sourceTokenId"], SOURCE_ID);
+    EXPECT_EQ(root["targetTokenId"], TARGET_ID);
+    EXPECT_EQ(root["userId"], USER_ID);
     EXPECT_GT(root["happenTime"].get<int64_t>(), 0);
     const auto &record = root["content"]["entries"][0];
     EXPECT_FALSE(record.contains("utdId"));
@@ -716,7 +725,7 @@ HWTEST_F(AuditHelperTest, BuildAuditData_CycleInSecondRecord_DiscardsEntireEvent
     auto child = std::make_shared<Object>();
     child->value_["self"] = child;
     (*second)["object"] = child;
-    AuditEvent event{ 17, 19, 100, 2, [first, second](size_t i) { return i == 0 ? first : second; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 2, [first, second](size_t i) { return i == 0 ? first : second; } };
     auto payload = AuditHelper::BuildAuditData(event);
     child->value_.erase("self");
     EXPECT_TRUE(payload.empty());
@@ -734,12 +743,12 @@ HWTEST_F(AuditHelperTest, BuildAuditData_DepthLimit_RejectsValueBeyondLimit, Tes
     auto entries = std::make_shared<AuditEntries>();
     auto node = std::make_shared<Object>();
     (*entries)["root"] = node;
-    for (size_t i = 1; i < 64; ++i) {
+    for (size_t i = 1; i < DEPTH_LIMIT; ++i) {
         auto child = std::make_shared<Object>();
         node->value_["child"] = child;
         node = child;
     }
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     EXPECT_FALSE(AuditHelper::BuildAuditData(event).empty());
     node->value_["leaf"] = true;
     EXPECT_TRUE(AuditHelper::BuildAuditData(event).empty());
@@ -754,21 +763,22 @@ HWTEST_F(AuditHelperTest, BuildAuditData_DepthLimit_RejectsValueBeyondLimit, Tes
 HWTEST_F(AuditHelperTest, BuildAuditData_LargeRecords_StopsReadingAtBudget, TestSize.Level1)
 {
     auto entries = std::make_shared<AuditEntries>();
-    (*entries)["text"] = std::string(5500, 'x');
+    const std::string text(AUDIT_LIMIT / 2, 'x');
+    (*entries)["text"] = text;
     size_t reads = 0;
-    AuditEvent event{ 17, 19, 100, 10, [entries, &reads](size_t) {
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, [entries, &reads](size_t) {
         ++reads;
         return entries;
     } };
     auto payload = AuditHelper::BuildAuditData(event);
     EXPECT_EQ(reads, 2u);
-    EXPECT_EQ(payload.size(), 10u * 1024);
+    EXPECT_EQ(payload.size(), AUDIT_LIMIT);
     auto records = nlohmann::json::parse(payload)["content"]["entries"];
     ASSERT_EQ(records.size(), 2u);
-    EXPECT_EQ(records[0]["text"], std::string(5500, 'x'));
+    EXPECT_EQ(records[0]["text"], text);
     auto tail = records[1]["text"].get<std::string>();
     EXPECT_FALSE(tail.empty());
-    EXPECT_LT(tail.size(), 5500u);
+    EXPECT_LT(tail.size(), text.size());
     EXPECT_EQ(tail, std::string(tail.size(), 'x'));
 }
 
@@ -783,9 +793,9 @@ HWTEST_F(AuditHelperTest, BuildAuditData_OversizedKeyBeforePixelMap_KeepsNestedP
     auto child = std::make_shared<Object>();
     child->value_["pixels"] = std::shared_ptr<Media::PixelMap>();
     auto entries = std::make_shared<AuditEntries>();
-    (*entries)[std::string(10240, 'a')] = true;
+    (*entries)[std::string(AUDIT_LIMIT, 'a')] = true;
     (*entries)["image"] = child;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto root = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
     const auto &record = root.at("content").at("entries").at(0);
     ASSERT_EQ(record.size(), 1u);
@@ -803,18 +813,18 @@ HWTEST_F(AuditHelperTest, BuildAuditData_NestedEscapedText_UsesWholeEventBudget,
     auto child = std::make_shared<Object>();
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["nested"] = child;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     std::string prefix = "\"\\\n";
     prefix.push_back('\0');
     child->value_["text"] = prefix;
     size_t overhead = AuditHelper::BuildAuditData(event).size();
-    ASSERT_LT(overhead, 10239u);
-    prefix.append(10239 - overhead, 'x');
+    ASSERT_LT(overhead, AUDIT_LIMIT - 1);
+    prefix.append(AUDIT_LIMIT - 1 - overhead, 'x');
     for (const auto &suffix : { "", "y", "yz", "中" }) {
         child->value_["text"] = prefix + suffix;
         auto payload = AuditHelper::BuildAuditData(event);
         bool fitsByte = suffix[0] == 'y';
-        EXPECT_EQ(payload.size(), fitsByte ? 10240u : 10239u);
+        EXPECT_EQ(payload.size(), fitsByte ? AUDIT_LIMIT : AUDIT_LIMIT - 1);
         auto root = nlohmann::json::parse(payload);
         EXPECT_EQ(root["content"]["entries"][0]["nested"]["text"], fitsByte ? prefix + "y" : prefix);
     }
@@ -832,13 +842,13 @@ HWTEST_F(AuditHelperTest, BuildAuditData_MixedBinaryWidths_KeepsLongestPrefix, T
     std::vector<uint8_t> bytes{ 9, 10, 99, 100, 255 };
     (*entries)["bytes"] = bytes;
     (*entries)["a"] = std::string();
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto overhead = AuditHelper::BuildAuditData(event).size();
-    ASSERT_LT(overhead, 10240u);
-    (*entries)["a"] = std::string(10240 - overhead, 'x');
-    (*entries)["bytes"] = std::vector<uint8_t>{ 9, 10, 99, 100, 255, 0 };
+    ASSERT_LT(overhead, AUDIT_LIMIT);
+    (*entries)["a"] = std::string(AUDIT_LIMIT - overhead, 'x');
+    std::get<std::vector<uint8_t>>((*entries)["bytes"]).push_back(0);
     auto payload = AuditHelper::BuildAuditData(event);
-    EXPECT_EQ(payload.size(), 10240u);
+    EXPECT_EQ(payload.size(), AUDIT_LIMIT);
     auto root = nlohmann::json::parse(payload);
     EXPECT_EQ(root["content"]["entries"][0]["bytes"]["bytes"], nlohmann::json(bytes));
 }
@@ -852,13 +862,13 @@ HWTEST_F(AuditHelperTest, BuildAuditData_MixedBinaryWidths_KeepsLongestPrefix, T
 HWTEST_F(AuditHelperTest, BuildAuditData_OversizedWant_KeepsStructuredAction, TestSize.Level1)
 {
     auto want = std::make_shared<AAFwk::Want>();
-    want->SetAction(std::string(10240, '"'));
+    want->SetAction(std::string(AUDIT_LIMIT, '"'));
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["want"] = want;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto payload = AuditHelper::BuildAuditData(event);
-    EXPECT_LE(payload.size(), 10240u);
-    EXPECT_GE(payload.size(), 10239u);
+    EXPECT_LE(payload.size(), AUDIT_LIMIT);
+    EXPECT_GE(payload.size(), AUDIT_LIMIT - 1);
     auto value = nlohmann::json::parse(payload)["content"]["entries"][0]["want"];
     ASSERT_EQ(value.size(), 1u);
     auto action = value.at("action").get<std::string>();
@@ -876,13 +886,13 @@ HWTEST_F(AuditHelperTest, BuildAuditData_LargeWantExtras_KeepsOnlyCompleteItems,
 {
     auto want = std::make_shared<AAFwk::Want>();
     want->AddEntity("first");
-    want->AddEntity(std::string(10241, 'z'));
-    want->SetParam("large", std::string(10241, 'x'));
+    want->AddEntity(std::string(AUDIT_LIMIT + 1, 'z'));
+    want->SetParam("large", std::string(AUDIT_LIMIT + 1, 'x'));
     auto entries = std::make_shared<AuditEntries>();
     (*entries)["want"] = want;
-    AuditEvent event{ 17, 19, 100, 1, [entries](size_t) { return entries; } };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
     auto payload = AuditHelper::BuildAuditData(event);
-    ASSERT_LE(payload.size(), 10240u);
+    ASSERT_LE(payload.size(), AUDIT_LIMIT);
     auto value = nlohmann::json::parse(payload)["content"]["entries"][0]["want"];
     EXPECT_EQ(value.at("entities"), nlohmann::json::array({ "first" }));
     EXPECT_FALSE(value.contains("parameters"));
