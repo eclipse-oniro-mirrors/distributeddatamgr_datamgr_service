@@ -51,6 +51,22 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_RealUnifiedData_PreservesIdentityAndAllE
     EXPECT_EQ(entries["application.test.extra"]["uri"], "file://test/document");
 }
 /**
+ * @tc.name: Build_InvalidUtf8Expansion_RejectsOversizedRecord
+ * @tc.desc: Reject a record when UTF-8 replacement expands it beyond the remaining budget.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidUtf8Expansion_RejectsOversizedRecord, TestSize.Level1)
+{
+    auto data = std::make_shared<UnifiedData>();
+    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, std::string(5000, '\xFF')));
+    DragAuthContext context{ true, 17, 19, data };
+    DragAuthEvent event;
+    EXPECT_EQ(CreateDragAuthEventBuilder()->Build(context, event), AuthBuildStatus::INVALID_ENCODING);
+    EXPECT_TRUE(event.jsonContent.empty());
+}
+
+/**
  * @tc.name: Build_ExactProductionBudget_OneExtraByteIsTruncated
  * @tc.desc: Verify the receiver-side event contract through public interfaces.
  * @tc.type: FUNC

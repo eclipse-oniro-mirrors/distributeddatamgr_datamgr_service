@@ -20,6 +20,7 @@
 
 #include "application_defined_record.h"
 #include "audit_helper.h"
+#include "common_event_manager.h"
 #include "folder.h"
 #include "log_print.h"
 #include "plain_text.h"
@@ -43,8 +44,12 @@ static nlohmann::json BuildAuditRecord(const AuditEntries &entries)
 
 class AuditHelperTest : public testing::Test {
 public:
-    void SetUp() override {}
-    void TearDown() override {}
+    void TearDown() override
+    {
+        publication = {};
+    }
+
+    EventFwk::CommonEventManager::Publication &publication = EventFwk::CommonEventManager::publication;
 };
 
 /**
@@ -457,71 +462,122 @@ HWTEST_F(AuditHelperTest, ConvertObjectToJson001, TestSize.Level1)
 }
 
 /**
-* @tc.name: PublishAuditEvent001
-* @tc.desc: Test PublishAuditEvent with valid JSON data
-* @tc.type: FUNC
-* @tc.author: agent
-*/
-HWTEST_F(AuditHelperTest, PublishAuditEvent001, TestSize.Level1)
+ * @tc.name: ReportDragAuditEvent_ValidRecords_PublishesOrderedEvent
+ * @tc.desc: Verify the action, metadata and record order received by the publisher.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ValidRecords_PublishesOrderedEvent, TestSize.Level1)
 {
-    ZLOGI("PublishAuditEvent001 begin.");
+    auto entries = std::make_shared<AuditEntries>();
+    (*entries)["text"] = std::string("drag");
+    AuditHelper helper;
+    helper.ReportDragAuditEvent({ 17, 19, 100, 2, [entries](size_t i) { return i == 0 ? entries : nullptr; } });
 
-    nlohmann::json auditData;
-    auditData["sourceTokenId"] = 12345;
-    auditData["targetTokenId"] = 67890;
-    auditData["userId"] = 100;
-    auditData["timestamp"] = 1234567890;
-
-    nlohmann::json dataArray = nlohmann::json::array();
-    nlohmann::json record;
-    record["type"] = 1;
-    record["index"] = 0;
-    record["value"] = "test value";
-    dataArray.push_back(record);
-    auditData["unifiedData"] = dataArray;
-
-    std::string auditDataStr = auditData.dump();
-    EXPECT_NO_FATAL_FAILURE(AuditHelper::PublishAuditEvent(auditDataStr));
-
-    ZLOGI("PublishAuditEvent001 end.");
+    ASSERT_EQ(publication.calls, 1);
+    EXPECT_TRUE(publication.ordered);
+    EXPECT_EQ(publication.action, "usual.event.DRAG_AUDIT");
+    const auto data = nlohmann::json::parse(publication.payload);
+    EXPECT_EQ(data.at("sourceTokenId"), 17);
+    EXPECT_EQ(data.at("targetTokenId"), 19);
+    EXPECT_EQ(data.at("userId"), 100);
+    EXPECT_GT(data.at("happenTime").get<int64_t>(), 0);
+    const auto &records = data.at("content").at("entries");
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(records.at(0).at("text"), "drag");
+    EXPECT_EQ(records.at(1), nlohmann::json::object());
 }
 
 /**
-* @tc.name: PublishAuditEvent002
-* @tc.desc: Test PublishAuditEvent with complex nested data
-* @tc.type: FUNC
-* @tc.author: agent
-*/
-HWTEST_F(AuditHelperTest, PublishAuditEvent002, TestSize.Level1)
+ * @tc.name: ReportDragAuditEvent_NestedRecords_PreservesPublishedContent
+ * @tc.desc: Verify record order, nested fields and value types in the published audit payload.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedContent, TestSize.Level1)
 {
-    ZLOGI("PublishAuditEvent002 begin.");
+    auto readEntries = [](size_t index) {
+        auto details = std::make_shared<Object>();
+        details->value_["key1"] = "entry_value_" + std::to_string(index);
+        details->value_["key2"] = static_cast<int32_t>(index * 100);
+        auto record = std::make_shared<Object>();
+        record->value_["type"] = static_cast<int32_t>(index + 1);
+        record->value_["index"] = static_cast<int32_t>(index);
+        record->value_["value"] = "value_" + std::to_string(index);
+        record->value_["entries"] = details;
+        auto entries = std::make_shared<AuditEntries>();
+        (*entries)["record"] = record;
+        return entries;
+    };
+    AuditHelper helper;
+    helper.ReportDragAuditEvent({ 17, 19, 100, 3, readEntries });
 
-    nlohmann::json auditData;
-    auditData["sourceTokenId"] = 11111;
-    auditData["targetTokenId"] = 22222;
-    auditData["userId"] = 200;
-    auditData["timestamp"] = 9876543210;
-
-    nlohmann::json dataArray = nlohmann::json::array();
-    for (int i = 0; i < 3; i++) {
-        nlohmann::json record;
-        record["type"] = i + 1;
-        record["index"] = i;
-        record["value"] = "value_" + std::to_string(i);
-
-        nlohmann::json entries;
-        entries["key1"] = "entry_value_" + std::to_string(i);
-        entries["key2"] = i * 100;
-        record["entries"] = entries;
-
-        dataArray.push_back(record);
+    ASSERT_EQ(publication.calls, 1);
+    const auto data = nlohmann::json::parse(publication.payload);
+    const auto &records = data.at("content").at("entries");
+    ASSERT_EQ(records.size(), 3U);
+    for (size_t i = 0; i < records.size(); ++i) {
+        SCOPED_TRACE(i);
+        const auto &record = records.at(i).at("record");
+        EXPECT_EQ(record.at("type"), i + 1);
+        EXPECT_EQ(record.at("index"), i);
+        EXPECT_EQ(record.at("value"), "value_" + std::to_string(i));
+        const auto &details = record.at("entries");
+        EXPECT_EQ(details.at("key1"), "entry_value_" + std::to_string(i));
+        EXPECT_TRUE(details.at("key2").is_number_integer());
+        EXPECT_EQ(details.at("key2"), i * 100);
     }
-    auditData["unifiedData"] = dataArray;
+}
 
-    std::string auditDataStr = auditData.dump();
-    EXPECT_NO_FATAL_FAILURE(AuditHelper::PublishAuditEvent(auditDataStr));
+/**
+ * @tc.name: ReportDragAuditEvent_PublishFailure_DoesNotRetry
+ * @tc.desc: An empty event needs no reader and is published only once on failure.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_PublishFailure_DoesNotRetry, TestSize.Level1)
+{
+    publication.result = -1;
+    AuditHelper helper;
+    helper.ReportDragAuditEvent({ 17, 19, 100, 0, nullptr });
+    ASSERT_EQ(publication.calls, 1);
+    const auto data = nlohmann::json::parse(publication.payload);
+    EXPECT_EQ(data.at("content").at("entries"), nlohmann::json::array());
+}
 
-    ZLOGI("PublishAuditEvent002 end.");
+/**
+ * @tc.name: ReportDragAuditEvent_MissingReader_SkipsPublication
+ * @tc.desc: Reject a nonempty event without an entry reader.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, TestSize.Level1)
+{
+    AuditHelper helper;
+    helper.ReportDragAuditEvent({ 17, 19, 100, 1, nullptr });
+    EXPECT_EQ(publication.calls, 0);
+}
+
+/**
+ * @tc.name: BuildAuditData_InvalidUtf8Expansion_KeepsPreviousRecord
+ * @tc.desc: Stop when replacement characters expand a record beyond the remaining budget.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, BuildAuditData_InvalidUtf8Expansion_KeepsPreviousRecord, TestSize.Level1)
+{
+    size_t reads = 0;
+    AuditEvent event{ 17, 19, 100, 3, [&reads](size_t i) {
+                         ++reads;
+                         auto entries = std::make_shared<AuditEntries>();
+                         (*entries)["text"] = i == 0 ? std::string("first") : std::string(5000, '\xFF');
+                         return entries;
+                     } };
+    const auto data = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
+    const auto &records = data.at("content").at("entries");
+    EXPECT_EQ(reads, 2U);
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records.at(0).at("text"), "first");
 }
 
 /**

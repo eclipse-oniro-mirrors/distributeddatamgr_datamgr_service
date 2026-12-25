@@ -1201,7 +1201,49 @@ ohos_unittest("UdmfObserverTest") {
   external_deps += ddms_access_token_mock_external_deps
 }
 
+ohos_unittest("UdmfDragDataEncoderTest") {
+  module_out_path = module_output_path
+  sources = [ "drag_data_encoder_test.cpp" ]
+  include_dirs = [
+    "${data_service_path}/framework/include",
+    "${data_service_path}/service/udmf/common",
+  ]
+  deps = [ udmf_encoder ]
+  external_deps = [
+    "ability_base:want",
+    "googletest:gtest_main",
+    "json:nlohmann_json_static",
+    "udmf:udmf_core",
+  ]
+}
+
 if (udmf_audit_enabled) {
+  ohos_unittest("AuditLoaderTest") {
+    module_out_path = module_output_path
+    sources = [
+      "${data_service_path}/service/udmf/audit/audit_loader.cpp",
+      "audit_loader_test.cpp",
+    ]
+    include_dirs = [
+      "audit_mock/loader",
+      "${data_service_path}/framework/include",
+      "${data_service_path}/service/udmf/audit",
+    ]
+    cflags = [ "-fno-access-control" ]
+    ldflags = [
+      "-Wl,--wrap=dlclose",
+      "-Wl,--wrap=dlerror",
+      "-Wl,--wrap=dlopen",
+      "-Wl,--wrap=dlsym",
+    ]
+    external_deps = [
+      "googletest:gtest_main",
+      "hilog:libhilog",
+      "kv_store:datamgr_common",
+      "udmf:udmf_core",
+    ]
+  }
+
   ohos_unittest("AuditHelperTest") {
     module_out_path = module_output_path
     sources = [
@@ -1210,14 +1252,12 @@ if (udmf_audit_enabled) {
     ]
 
     include_dirs = [
+      "audit_mock",
       "${data_service_path}/framework/include",
       "${data_service_path}/service/udmf/audit",
     ]
 
-    cflags = [
-      "-fno-access-control",
-      "-Werror=vla",
-    ]
+    cflags = [ "-Werror=vla" ]
 
     deps = [ udmf_encoder ]
     external_deps = [
@@ -1383,7 +1423,13 @@ group("unittests") {
     ":UdmfVirtualEntryServiceTest",
   ]
   if (udmf_audit_enabled) {
-    deps += [ ":AuditHelperTest" ]
+    deps += [
+      ":AuditHelperTest",
+      ":AuditLoaderTest",
+    ]
+  }
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    deps += [ ":UdmfDragDataEncoderTest" ]
   }
   # Only SG-specific tests depend on the product's SG switch.
   if (udmf_security_guard_enabled) {
