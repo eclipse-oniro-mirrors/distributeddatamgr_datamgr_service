@@ -72,7 +72,7 @@ public:
 HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Sync_StoreReleased_IgnoresLateProgress, TestSize.Level1)
 {
     auto delegate = std::make_shared<DeferredSyncDelegate>();
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = delegate;
     std::weak_ptr<RuntimeStore> weak = store;
     int calls = 0;
@@ -133,7 +133,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, SaveDataTest001, TestSize.Level1)
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string key = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(key);
+    auto store = std::make_shared<RuntimeStore>(key, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -162,7 +162,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, RetrieveData001, TestSize.Level1)
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = "drag";
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -188,7 +188,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, DeleteData001, TestSize.Level1)
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -217,7 +217,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, GetSummary001, TestSize.Level1)
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -243,7 +243,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, IsRemoteData001, TestSize.Level1)
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -270,7 +270,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, GetAppShareOption001, TestSize.Lev
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -292,7 +292,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, QueryDataCommon001, TestSize.Level
 {
     StoreCache::GetInstance().stores_.Clear();
     std::string intention = DATA_HUB_INTENTION;
-    auto store = std::make_shared<RuntimeStore>(intention);
+    auto store = std::make_shared<RuntimeStore>(intention, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     int foregroundUserId = 0;
     DistributedData::AccountDelegate::GetInstance()->QueryForegroundUserId(foregroundUserId);
@@ -318,7 +318,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, PutLocal001, TestSize.Level1)
 {
     std::string key = "key";
     std::string value = "value";
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->PutLocal(key, value);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
@@ -334,7 +334,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, GetLocal001, TestSize.Level1)
 {
     std::string key = "key";
     std::string value;
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->GetLocal(key, value);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
@@ -349,7 +349,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, GetLocal001, TestSize.Level1)
 HWTEST_F(UdmfServiceImplDbCorruptionMockTest, DeleteLocal001, TestSize.Level1)
 {
     std::string key = "key";
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->DeleteLocal(key);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
@@ -365,7 +365,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, PutRuntime001, TestSize.Level1)
 {
     std::string key = "key";
     Runtime runtime;
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->PutRuntime(key, runtime);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
@@ -381,7 +381,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, GetRuntime001, TestSize.Level1)
 {
     std::string key = "key";
     Runtime runtime;
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->GetRuntime(key, runtime);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
@@ -400,7 +400,7 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Update001, TestSize.Level1)
     UnifiedKey key(DATA_HUB_INTENTION, "com.demo.test", "111");
     rumtime->key = key;
     data.runtime_ = rumtime;
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     Summary summary;
     auto status = store->Update(data, summary);
@@ -416,10 +416,28 @@ HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Update001, TestSize.Level1)
 HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Delete001, TestSize.Level1)
 {
     std::string key = "key";
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = std::make_shared<DistributedDB::KvStoreNbDelegateCorruptionMock>();
     auto status = store->Delete(key);
     EXPECT_EQ(status, OHOS::UDMF::E_DB_CORRUPTED);
+}
+
+/**
+ * @tc.name: RemoveStoreEraseAllUserStores
+ * @tc.desc: RemoveStore erases all per-user stores of an intention, not only the foreground one.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfServiceImplDbCorruptionMockTest, RemoveStoreEraseAllUserStores, TestSize.Level1)
+{
+    auto &cache = StoreCache::GetInstance();
+    cache.stores_.Clear();
+    cache.stores_.InsertOrAssign(std::string(DATA_HUB_INTENTION) + "100",
+        std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100));
+    cache.stores_.InsertOrAssign(std::string(DATA_HUB_INTENTION) + "101",
+        std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 101));
+    cache.RemoveStore(DATA_HUB_INTENTION);
+    EXPECT_TRUE(cache.stores_.Empty());
 }
 }; // namespace DistributedDataTest
 }; // namespace OHOS::Test

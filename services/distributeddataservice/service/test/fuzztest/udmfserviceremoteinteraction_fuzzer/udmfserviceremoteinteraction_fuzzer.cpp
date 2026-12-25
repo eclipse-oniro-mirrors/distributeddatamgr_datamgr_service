@@ -126,7 +126,7 @@ void RegisterRemotePullObserverFuzz(FuzzedDataProvider &provider)
     if (udmfServiceImpl == nullptr) {
         return;
     }
-    udmfServiceImpl->RegisterRemotePullObserver(key);
+    udmfServiceImpl->RegisterRemotePullObserver(key, OHOS::IPCSkeleton::GetSelfTokenID());
 }
 }
 
