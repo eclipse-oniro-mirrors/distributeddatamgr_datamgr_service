@@ -65,12 +65,12 @@ size_t TextPrefixLength(const std::string &value, size_t &available)
 
 size_t BinaryPrefixLength(const std::vector<uint8_t> &bytes, size_t &available)
 {
-    constexpr uint8_t TWO_DIGITS = 10;
-    constexpr uint8_t THREE_DIGITS = 100;
+    constexpr uint8_t twoDigits = 10;
+    constexpr uint8_t threeDigits = 100;
     size_t length = 0;
     for (uint8_t byte : bytes) {
         // Compact JSON represents each byte as a decimal integer separated by commas.
-        size_t cost = 1 + (byte >= TWO_DIGITS) + (byte >= THREE_DIGITS) + (length != 0);
+        size_t cost = 1 + (byte >= twoDigits) + (byte >= threeDigits) + (length != 0);
         if (cost > available) {
             break;
         }

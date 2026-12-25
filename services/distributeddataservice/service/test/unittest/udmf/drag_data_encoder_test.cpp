@@ -61,8 +61,8 @@ HWTEST_F(DragDataEncoderTest, EncodeEntries_MixedValues_ChargesSerializedBytes, 
         { "b\n", std::vector<uint8_t>{ 0, 9, 10, 99, 100, 255 } }, { "c", nested }, { "d", std::shared_ptr<Object>{} },
         { "e", std::shared_ptr<AAFwk::Want>{} }, { "f", -1.25 }, { "g", std::numeric_limits<int32_t>::max() } };
     Json output;
-    constexpr size_t SMALL_BUDGET_LIMIT = 256;
-    for (size_t budget = OBJECT_BYTES; budget <= SMALL_BUDGET_LIMIT; ++budget) {
+    constexpr size_t smallBudgetLimit = 256;
+    for (size_t budget = OBJECT_BYTES; budget <= smallBudgetLimit; ++budget) {
         SCOPED_TRACE(budget);
         size_t remaining = budget;
         ASSERT_EQ(EncodeEntries(entries, output, remaining), Status::COMPLETE);

@@ -384,7 +384,6 @@ int32_t UdmfServiceImpl::SaveData(CustomOption &option, UnifiedData &unifiedData
 int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedData)
 {
     ZLOGD("start");
-    int32_t res = E_OK;
     UdmfBehaviourMsg msg;
     std::string types;
     auto find = UD_INTENTION_MAP.find(query.intention);
@@ -399,7 +398,7 @@ int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedD
     }
     msg.appId = bundleName;
 
-    res = LoadData(query, unifiedData);
+    int32_t res = LoadData(query, unifiedData);
     if (res != E_OK) {
         unifiedData = UnifiedData();
     }

@@ -46,41 +46,41 @@ struct LibraryMock {
     int creations = 0;
     std::shared_ptr<AuditHelperMock> helper;
 };
-LibraryMock library;
+LibraryMock g_library;
 
 std::shared_ptr<IAuditHelper> CreateHelper()
 {
-    ++library.creations;
-    return library.helper;
+    ++g_library.creations;
+    return g_library.helper;
 }
 } // namespace
 
-extern "C" void *__wrap_dlopen(const char *name, int)
+extern "C" void *FakeDlopen(const char *name, int)
 {
-    ++library.opens;
-    return !library.openFails && std::string(name) == "libudmf_audit.z.so" ? &library : nullptr;
+    ++g_library.opens;
+    return !g_library.openFails && std::string(name) == "libudmf_audit.z.so" ? &g_library : nullptr;
 }
 
-extern "C" void *__wrap_dlsym(void *handle, const char *symbol)
+extern "C" void *FakeDlsym(void *handle, const char *symbol)
 {
-    if (handle != &library || library.symbolMissing || std::string(symbol) != "CreateAuditHelper") {
+    if (handle != &g_library || g_library.symbolMissing || std::string(symbol) != "CreateAuditHelper") {
         return nullptr;
     }
     return reinterpret_cast<void *>(&CreateHelper);
 }
 
-extern "C" int __wrap_dlclose(void *handle)
+extern "C" int FakeDlclose(void *handle)
 {
-    if (handle == &library) {
-        ++library.closes;
+    if (handle == &g_library) {
+        ++g_library.closes;
     }
     return 0;
 }
 
-extern "C" char *__wrap_dlerror()
+extern "C" char *FakeDlerror()
 {
     static char error[] = "mock loader error";
-    return library.openFails || library.symbolMissing ? error : nullptr;
+    return g_library.openFails || g_library.symbolMissing ? error : nullptr;
 }
 
 namespace {
@@ -88,13 +88,13 @@ class AuditLoaderTest : public testing::Test {
 public:
     void SetUp() override
     {
-        library.helper = std::make_shared<AuditHelperMock>();
+        g_library.helper = std::make_shared<AuditHelperMock>();
     }
 
     void TearDown() override
     {
         loader.auditHelper_.reset();
-        library = {};
+        g_library = {};
         TempUDataLoader::temporary = false;
         TempUDataLoader::decodedUser = -1;
         TempUDataLoader::restored.reset();
@@ -113,13 +113,13 @@ public:
  */
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_OpenFailure_RetriesNextCall, TestSize.Level1)
 {
-    library.openFails = true;
+    g_library.openFails = true;
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     EXPECT_EQ(pool->attempts, 0);
-    EXPECT_EQ(library.closes, 0);
-    library.openFails = false;
+    EXPECT_EQ(g_library.closes, 0);
+    g_library.openFails = false;
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
-    EXPECT_EQ(library.opens, 2);
+    EXPECT_EQ(g_library.opens, 2);
     EXPECT_EQ(pool->attempts, 1);
 }
 
@@ -131,10 +131,10 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_OpenFailure_RetriesNextCall, Test
  */
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_MissingSymbol_ClosesHandle, TestSize.Level1)
 {
-    library.symbolMissing = true;
+    g_library.symbolMissing = true;
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
-    EXPECT_EQ(library.closes, 1);
-    EXPECT_EQ(library.creations, 0);
+    EXPECT_EQ(g_library.closes, 1);
+    EXPECT_EQ(g_library.creations, 0);
     EXPECT_EQ(pool->attempts, 0);
 }
 
@@ -146,9 +146,9 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_MissingSymbol_ClosesHandle, TestS
  */
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_NullFactoryResult_SkipsTask, TestSize.Level1)
 {
-    library.helper.reset();
+    g_library.helper.reset();
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
-    EXPECT_EQ(library.creations, 1);
+    EXPECT_EQ(g_library.creations, 1);
     EXPECT_EQ(pool->attempts, 0);
 }
 
@@ -161,14 +161,14 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_NullFactoryResult_SkipsTask, Test
 HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_ExecutorUnavailable_DoesNotReport, TestSize.Level1)
 {
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, nullptr);
-    ASSERT_EQ(library.creations, 1);
+    ASSERT_EQ(g_library.creations, 1);
     pool->reject = true;
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
-    EXPECT_EQ(library.opens, 1);
-    EXPECT_EQ(library.creations, 1);
+    EXPECT_EQ(g_library.opens, 1);
+    EXPECT_EQ(g_library.creations, 1);
     EXPECT_EQ(pool->attempts, 1);
     EXPECT_FALSE(pool->pending);
-    EXPECT_EQ(library.helper->reports, 0);
+    EXPECT_EQ(g_library.helper->reports, 0);
 }
 
 /**
@@ -186,11 +186,11 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_DeferredTask_PreservesRecords, Te
     data.SetRecords({ record, nullptr });
     loader.ReportDragAuditEvent(data, USER_ID, TARGET_ID, pool);
     data.SetRecords({});
-    EXPECT_EQ(library.helper->reports, 0);
+    EXPECT_EQ(g_library.helper->reports, 0);
     ASSERT_TRUE(pool->pending);
     pool->pending();
-    ASSERT_EQ(library.helper->reports, 1);
-    const auto &event = library.helper->last;
+    ASSERT_EQ(g_library.helper->reports, 1);
+    const auto &event = g_library.helper->last;
     EXPECT_EQ(event.sourceTokenId, SOURCE_ID);
     EXPECT_EQ(event.targetTokenId, TARGET_ID);
     EXPECT_EQ(event.userId, USER_ID);
@@ -217,7 +217,7 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_TempDecodeFailed_SkipsReport, Tes
     ASSERT_TRUE(pool->pending);
     pool->pending();
     EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
-    EXPECT_EQ(library.helper->reports, 0);
+    EXPECT_EQ(g_library.helper->reports, 0);
 }
 
 /**
@@ -234,8 +234,8 @@ HWTEST_F(AuditLoaderTest, ReportDragAuditEvent_TempDecoded_UsesRestoredRecord, T
     ASSERT_TRUE(pool->pending);
     pool->pending();
     EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
-    ASSERT_EQ(library.helper->reports, 1);
-    const auto &event = library.helper->last;
+    ASSERT_EQ(g_library.helper->reports, 1);
+    const auto &event = g_library.helper->last;
     EXPECT_EQ(event.sourceTokenId, 0U);
     ASSERT_EQ(event.recordCount, 1U);
     ASSERT_TRUE(event.readEntries);

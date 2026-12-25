@@ -502,12 +502,12 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ValidRecords_PublishesOrderedEven
  */
 HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedContent, TestSize.Level1)
 {
-    constexpr size_t RECORD_COUNT = 3;
-    constexpr int32_t VALUE_STEP = 100;
+    constexpr size_t recordCount = 3;
+    constexpr int32_t valueStep = 100;
     auto readEntries = [](size_t index) {
         auto details = std::make_shared<Object>();
         details->value_["key1"] = "entry_value_" + std::to_string(index);
-        details->value_["key2"] = static_cast<int32_t>(index * VALUE_STEP);
+        details->value_["key2"] = static_cast<int32_t>(index * valueStep);
         auto record = std::make_shared<Object>();
         record->value_["type"] = static_cast<int32_t>(index + 1);
         record->value_["index"] = static_cast<int32_t>(index);
@@ -518,12 +518,12 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
         return entries;
     };
     AuditHelper helper;
-    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, RECORD_COUNT, readEntries });
+    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, recordCount, readEntries });
 
     ASSERT_EQ(publication.calls, 1);
     const auto data = nlohmann::json::parse(publication.payload);
     const auto &records = data.at("content").at("entries");
-    ASSERT_EQ(records.size(), RECORD_COUNT);
+    ASSERT_EQ(records.size(), recordCount);
     for (size_t i = 0; i < records.size(); ++i) {
         SCOPED_TRACE(i);
         const auto &record = records.at(i).at("record");
@@ -533,7 +533,7 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
         const auto &details = record.at("entries");
         EXPECT_EQ(details.at("key1"), "entry_value_" + std::to_string(i));
         EXPECT_TRUE(details.at("key2").is_number_integer());
-        EXPECT_EQ(details.at("key2"), i * VALUE_STEP);
+        EXPECT_EQ(details.at("key2"), i * valueStep);
     }
 }
 
@@ -575,12 +575,13 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, T
 HWTEST_F(AuditHelperTest, BuildAuditData_InvalidUtf8Expansion_KeepsPreviousRecord, TestSize.Level1)
 {
     size_t reads = 0;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, [&reads](size_t i) {
-                         ++reads;
-                         auto entries = std::make_shared<AuditEntries>();
-                         (*entries)["text"] = i == 0 ? std::string("first") : std::string(AUDIT_LIMIT / 2, '\xFF');
-                         return entries;
-                     } };
+    auto readEntries = [&reads](size_t i) {
+        ++reads;
+        auto entries = std::make_shared<AuditEntries>();
+        (*entries)["text"] = i == 0 ? std::string("first") : std::string(AUDIT_LIMIT / 2, '\xFF');
+        return entries;
+    };
+    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, readEntries };
     const auto data = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
     const auto &records = data.at("content").at("entries");
     EXPECT_EQ(reads, 2U);

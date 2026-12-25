@@ -1229,12 +1229,12 @@ if (udmf_audit_enabled) {
       "${data_service_path}/framework/include",
       "${data_service_path}/service/udmf/audit",
     ]
-    cflags = [ "-fno-access-control" ]
-    ldflags = [
-      "-Wl,--wrap=dlclose",
-      "-Wl,--wrap=dlerror",
-      "-Wl,--wrap=dlopen",
-      "-Wl,--wrap=dlsym",
+    cflags = [
+      "-Ddlclose=FakeDlclose",
+      "-Ddlerror=FakeDlerror",
+      "-Ddlopen=FakeDlopen",
+      "-Ddlsym=FakeDlsym",
+      "-fno-access-control",
     ]
     external_deps = [
       "googletest:gtest_main",
