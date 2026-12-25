@@ -72,7 +72,7 @@ public:
 HWTEST_F(UdmfServiceImplDbCorruptionMockTest, Sync_StoreReleased_IgnoresLateProgress, TestSize.Level1)
 {
     auto delegate = std::make_shared<DeferredSyncDelegate>();
-    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION);
+    auto store = std::make_shared<RuntimeStore>(DATA_HUB_INTENTION, 100);
     store->kvStore_ = delegate;
     std::weak_ptr<RuntimeStore> weak = store;
     int calls = 0;
