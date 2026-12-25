@@ -42,10 +42,7 @@ ohos_source_set("drag_data_encoder") {
   }
 
   sources = [ "common/drag_data_encoder.cpp" ]
-  include_dirs = [
-    "${data_service_path}/framework/include",
-    "${udmf_path}/interfaces/innerkits/common",
-  ]
+  include_dirs = [ "${data_service_path}/framework/include" ]
   cflags_cc = [
     "-D_LIBCPP_HAS_COND_CLOCKWAIT",
     "-Werror",
@@ -59,6 +56,7 @@ ohos_source_set("drag_data_encoder") {
     "c_utils:utils",
     "json:nlohmann_json_static",
     "kv_store:datamgr_common",
+    "udmf:udmf_client",
   ]
   subsystem_name = "distributeddatamgr"
   part_name = "datamgr_service"

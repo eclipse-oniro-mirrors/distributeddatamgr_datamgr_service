@@ -1237,6 +1237,8 @@ if (udmf_audit_enabled) {
       "-fno-access-control",
     ]
     external_deps = [
+      "ability_base:want",
+      "c_utils:utils",
       "googletest:gtest_main",
       "hilog:libhilog",
       "kv_store:datamgr_common",
