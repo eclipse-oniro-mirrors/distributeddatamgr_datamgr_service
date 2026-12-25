@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include <cstdint>
 #include <gtest/gtest.h>
 
 #include "mock/general_store_mock.h"
@@ -142,8 +143,8 @@ HWTEST_F(AutoCacheObserverTest, RegCreator_InvalidType_ReturnsError, TestSize.Le
 {
     auto &cache = AutoCache::GetInstance();
     EXPECT_EQ(cache.RegCreator(-1, nullptr), E_ERROR);
-    EXPECT_EQ(cache.RegCreator(30, nullptr), E_ERROR);
+    EXPECT_EQ(cache.RegCreator(INT32_MAX, nullptr), E_ERROR);
     EXPECT_EQ(cache.RegWatcherFactory(-1, nullptr), E_ERROR);
-    EXPECT_EQ(cache.RegWatcherFactory(30, nullptr), E_ERROR);
+    EXPECT_EQ(cache.RegWatcherFactory(INT32_MAX, nullptr), E_ERROR);
 }
 } // namespace OHOS::Test

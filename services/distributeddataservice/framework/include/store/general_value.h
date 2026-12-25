@@ -147,10 +147,35 @@ struct SubscribeSchema {
     std::optional<std::string> notifySchema;
 };
 
+using GraphProperty = std::variant<std::monostate, int64_t, double, bool, std::string,
+    std::vector<float>, std::vector<int64_t>, std::vector<double>, std::vector<std::string>>;
+
+using GraphProperties = std::map<std::string, GraphProperty>;
+
+struct Vertex {
+    std::string id;
+    std::string label;
+    GraphProperties properties;
+};
+
+struct Edge {
+    std::string id;
+    std::string label;
+    std::string sourceId;
+    std::string targetId;
+    GraphProperties properties;
+};
+
+using PathNode = std::variant<Vertex, Edge>;
+struct Path {
+    std::vector<PathNode> nodes;
+};
+
 using Assets = std::vector<Asset>;
 using Bytes = std::vector<uint8_t>;
 using Relations = std::map<std::string, std::string>;
-using Value = std::variant<std::monostate, int64_t, double, std::string, bool, Bytes, Asset, Assets, Relations>;
+using Value = std::variant<std::monostate, int64_t, double, std::string, bool, Bytes, Asset, Assets, Relations,
+    Vertex, Edge, Path>;
 using Values = std::vector<Value>;
 using VBucket = std::map<std::string, Value>;
 using VBuckets = std::vector<VBucket>;
@@ -201,6 +226,18 @@ struct GenQuery {
     {
         return {};
     };
+    virtual void SetExtraParams(const std::string &key, const Value &value)
+    {
+        extraParams_[key] = value;
+    };
+    virtual Value GetExtraParams(const std::string &key)
+    {
+        auto iter = extraParams_.find(key);
+        if (iter == extraParams_.end()) {
+            return {};
+        }
+        return iter->second;
+    };
 
     template<typename T>
     int32_t QueryInterface(T *&query)
@@ -211,6 +248,8 @@ struct GenQuery {
         query = static_cast<T *>(this);
         return E_OK;
     };
+protected:
+    std::map<std::string, Value> extraParams_;
 };
 
 template<typename T, typename O>
