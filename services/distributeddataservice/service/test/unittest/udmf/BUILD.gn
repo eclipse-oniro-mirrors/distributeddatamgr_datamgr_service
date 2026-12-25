@@ -20,6 +20,12 @@ module_output_path = "datamgr_service/datamgr_service/service/udmf"
 udmf_device_manager_mock_source =
     "${data_service_path}/adapter/communicator/src/device_manager_adapter_mock.cpp"
 
+udmf_encoder = "${data_service_path}/service/udmf:drag_data_encoder"
+udmf_sg_encoder_deps = []
+if (udmf_security_guard_enabled) {
+  udmf_sg_encoder_deps = [ udmf_encoder ]
+}
+
 udmf_audit_sources = []
 udmf_audit_defines = []
 if (udmf_audit_enabled) {
@@ -259,6 +265,10 @@ template("udmf_service_impl_mock_test") {
       "${data_service_path}/service:distributeddatasvc",
       "${data_service_path}/service/test/mock:distributeddata_mock_static",
     ]
+
+    if (invoker.security_guard_enabled) {
+      deps += [ udmf_encoder ]
+    }
 
     external_deps = [
       "ability_base:want",
@@ -518,7 +528,7 @@ ohos_unittest("UdmfServiceStubMockTest") {
     "-Werror=vla",
   ]
 
-  deps = [
+  deps = udmf_sg_encoder_deps + [
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/service:distributeddatasvc",
   ]
@@ -730,7 +740,7 @@ ohos_unittest("UdmfVirtualEntryServiceTest") {
     "-Werror=vla",
   ]
 
-  deps = [
+  deps = udmf_sg_encoder_deps + [
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/service:distributeddatasvc",
     "${data_service_path}/service/test/mock:distributeddata_mock_static",
@@ -938,7 +948,7 @@ ohos_unittest("UdmfServiceImplDbCorruptionMockTest") {
     "udmf:virtual_entry_provider_proxy",
   ]
 
-  deps = [
+  deps = udmf_sg_encoder_deps + [
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/framework:distributeddatasvcfwk",
     "${data_service_path}/service:distributeddatasvc",
@@ -1062,7 +1072,7 @@ ohos_unittest("UdmfDelayDataContainerTest") {
     "udmf:virtual_entry_provider_proxy",
   ]
 
-  deps = [
+  deps = udmf_sg_encoder_deps + [
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/framework:distributeddatasvcfwk",
     "${data_service_path}/service:distributeddatasvc",
@@ -1178,7 +1188,7 @@ ohos_unittest("UdmfObserverTest") {
     "udmf:virtual_entry_provider_proxy",
   ]
 
-  deps = [
+  deps = udmf_sg_encoder_deps + [
     "${data_service_path}/adapter/qos:distributeddata_qos",
     "${data_service_path}/framework:distributeddatasvcfwk",
     "${data_service_path}/service:distributeddatasvc",
@@ -1209,6 +1219,7 @@ if (udmf_audit_enabled) {
       "-Werror=vla",
     ]
 
+    deps = [ udmf_encoder ]
     external_deps = [
       "ability_base:want",
       "ability_base:zuri",
@@ -1279,6 +1290,7 @@ ohos_unittest("UdmfDragAuthEncoderTest") {
     "${data_service_path}/service/udmf/security_guard",
     "${data_service_path}/framework/include",
   ]
+  deps = [ udmf_encoder ]
   external_deps = [
     "ability_base:want",
     "hilog:libhilog",

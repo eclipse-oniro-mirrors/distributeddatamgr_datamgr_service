@@ -18,7 +18,6 @@
 #include <memory>
 #include <string>
 
-#include "../common/drag_data_encoder.h"
 #include "i_audit_helper.h"
 
 namespace OHOS {
@@ -30,17 +29,6 @@ public:
     static std::string BuildAuditData(const AuditEvent &event);
 
 private:
-    static size_t EstimateStringSize(const std::string &str);
-    static size_t EstimateJsonSize(const nlohmann::json &json);
-    static void TruncateJsonValue(nlohmann::json &json);
-    static void TruncateWantJson(nlohmann::json &wantJson);
-    static nlohmann::json ConvertValueToJson(const ValueType &value);
-    static nlohmann::json ConvertValueToJson(
-        const ValueType &value, size_t maxValueSize, DragDataEncoder::ObjectPath &path);
-    static nlohmann::json ConvertWantToJson(std::shared_ptr<OHOS::AAFwk::Want> want);
-    static nlohmann::json ConvertEntriesToJson(const AuditEntries &entries);
-    static nlohmann::json ConvertEntriesToJson(const AuditEntries &entries, DragDataEncoder::ObjectPath &path);
-    static nlohmann::json ConvertRecordToJson(const std::shared_ptr<const AuditEntries> &entries);
     static int32_t PublishAuditEvent(const std::string &auditData);
 };
 

@@ -25,6 +25,7 @@ if (udmf_audit_enabled) {
     }
 
     sources = [ "audit_helper.cpp" ]
+    deps = [ "${data_service_path}/service/udmf:drag_data_encoder" ]
 
     cflags_cc = [
       "-fvisibility=hidden",

@@ -31,6 +31,39 @@ config("module_public_config") {
   ]
 }
 
+ohos_source_set("drag_data_encoder") {
+  branch_protector_ret = "pac_ret"
+  sanitize = {
+    ubsan = true
+    boundary_sanitize = true
+    cfi = true
+    cfi_cross_dso = true
+    debug = false
+  }
+
+  sources = [ "common/drag_data_encoder.cpp" ]
+  include_dirs = [
+    "${data_service_path}/framework/include",
+    "${udmf_path}/interfaces/innerkits/common",
+  ]
+  cflags_cc = [
+    "-D_LIBCPP_HAS_COND_CLOCKWAIT",
+    "-Werror",
+    "-Werror=vla",
+    "-fvisibility=hidden",
+    "-Oz",
+  ]
+  external_deps = [
+    "ability_base:want",
+    "ability_base:zuri",
+    "c_utils:utils",
+    "json:nlohmann_json_static",
+    "kv_store:datamgr_common",
+  ]
+  subsystem_name = "distributeddatamgr"
+  part_name = "datamgr_service"
+}
+
 ohos_source_set("udmf_server") {
   branch_protector_ret = "pac_ret"
   sanitize = {
@@ -123,7 +156,10 @@ ohos_source_set("udmf_server") {
       "security_guard/drag_auth_coordinator.cpp",
       "security_guard/drag_auth_event_encoder.cpp",
     ]
-    deps += [ "${data_service_path}/adapter/security_guard:distributeddata_security_guard" ]
+    deps += [
+      ":drag_data_encoder",
+      "${data_service_path}/adapter/security_guard:distributeddata_security_guard",
+    ]
   }
 
   if (udmf_dlp_part_enabled) {

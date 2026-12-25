@@ -15,170 +15,18 @@
 
 #include "drag_auth_event_encoder.h"
 
-#include <algorithm>
-#include <map>
-#include <string>
 #include <utility>
-#include <variant>
-#include <vector>
 
 #include "../common/drag_data_encoder.h"
 #include "unified_data.h"
-#include "want.h"
+
 namespace OHOS::UDMF {
 namespace {
-using Json = DistributedData::Serializable::json;
-using DragDataEncoder::Utf8PrefixLength;
-constexpr size_t JSON_OBJECT_BRACES_BYTES = 2;
-constexpr size_t JSON_STRING_QUOTES_BYTES = 2;
-constexpr size_t JSON_MEMBER_SEPARATOR_BYTES = 1;
-constexpr size_t JSON_KEY_VALUE_SEPARATOR_BYTES = 1;
-class ContentBudget {
-public:
-    bool Consume(size_t bytes)
-    {
-        if (bytes > remaining_) {
-            return false;
-        }
-        remaining_ -= bytes;
-        return true;
-    }
-    bool ConsumeJson(const Json &node)
-    {
-        return Consume(node.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace).size());
-    }
-    size_t Remaining() const
-    {
-        return remaining_;
-    }
+using DragDataEncoder::Json;
+using DragDataEncoder::SerializedSize;
+static_assert(DRAG_AUTH_MAX_CONTENT_BYTES == DragDataEncoder::MAX_CONTENT_BYTES);
 
-private:
-    size_t remaining_ = DRAG_AUTH_MAX_CONTENT_BYTES;
-};
-
-AuthBuildStatus EncodeTextPreview(const std::string &value, Json &output, ContentBudget &budget)
-{
-    if (budget.Remaining() >= JSON_STRING_QUOTES_BYTES &&
-        value.size() <= budget.Remaining() - JSON_STRING_QUOTES_BYTES) {
-        Json complete = value;
-        if (budget.ConsumeJson(complete)) {
-            output = std::move(complete);
-            return AuthBuildStatus::SUCCESS;
-        }
-    }
-    size_t low = 0;
-    size_t high = std::min(value.size(), budget.Remaining());
-    while (low < high) {
-        size_t length = Utf8PrefixLength(value, low + (high - low + 1) / 2);
-        Json candidate = value.substr(0, length);
-        if (candidate.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace).size() <=
-            budget.Remaining()) {
-            low = low + (high - low + 1) / 2;
-        } else {
-            high = low + (high - low + 1) / 2 - 1;
-        }
-    }
-    output = value.substr(0, Utf8PrefixLength(value, low));
-    if (!budget.ConsumeJson(output)) {
-        return AuthBuildStatus::TOO_LARGE;
-    }
-    return low == value.size() ? AuthBuildStatus::SUCCESS : AuthBuildStatus::TOO_LARGE;
-}
-
-AuthBuildStatus EncodeBinaryPreview(const std::vector<uint8_t> &value, Json &output, ContentBudget &budget)
-{
-    size_t low = 0;
-    size_t high = std::min(value.size(), budget.Remaining());
-    while (low < high) {
-        size_t middle = low + (high - low + 1) / 2;
-        Json candidate = DragDataEncoder::BinaryPrefix(value, middle);
-        if (candidate.dump().size() <= budget.Remaining()) {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-    output = DragDataEncoder::BinaryPrefix(value, low);
-    if (!budget.ConsumeJson(output)) {
-        return AuthBuildStatus::TOO_LARGE;
-    }
-    return low == value.size() ? AuthBuildStatus::SUCCESS : AuthBuildStatus::TOO_LARGE;
-}
-
-AuthBuildStatus EncodeValue(
-    const ValueType &value, Json &output, ContentBudget &budget, DragDataEncoder::ObjectPath &path);
-
-AuthBuildStatus EncodeEntries(const std::map<std::string, ValueType> &entries, Json &output, ContentBudget &budget,
-    DragDataEncoder::ObjectPath &path)
-{
-    output = Json::object();
-    if (!budget.Consume(JSON_OBJECT_BRACES_BYTES)) {
-        return AuthBuildStatus::TOO_LARGE;
-    }
-    for (const auto &[key, value] : entries) {
-        if (key.size() > DRAG_AUTH_MAX_CONTENT_BYTES || !budget.ConsumeJson(Json(key)) ||
-            !budget.Consume(JSON_KEY_VALUE_SEPARATOR_BYTES + (output.empty() ? 0 : JSON_MEMBER_SEPARATOR_BYTES))) {
-            return AuthBuildStatus::TOO_LARGE;
-        }
-        Json encoded;
-        auto before = budget.Remaining();
-        auto status = EncodeValue(value, encoded, budget, path);
-        // A truncated value is usable only when its preview actually fit in the budget.
-        if (status == AuthBuildStatus::SUCCESS ||
-            (status == AuthBuildStatus::TOO_LARGE && budget.Remaining() < before)) {
-            output[key] = std::move(encoded);
-        }
-        if (status != AuthBuildStatus::SUCCESS) {
-            return status;
-        }
-    }
-    return AuthBuildStatus::SUCCESS;
-}
-
-AuthBuildStatus EncodeWant(const AAFwk::Want &want, Json &output, ContentBudget &budget)
-{
-    output = { { "kind", "want" }, { "value", "" } };
-    auto minimum = output.dump().size();
-    if (minimum > budget.Remaining()) {
-        return AuthBuildStatus::TOO_LARGE;
-    }
-    budget.Consume(minimum - JSON_STRING_QUOTES_BYTES);
-    return EncodeTextPreview(want.ToString(), output["value"], budget);
-}
-
-AuthBuildStatus EncodeValue(
-    const ValueType &value, Json &output, ContentBudget &budget, DragDataEncoder::ObjectPath &path)
-{
-    if (path.AtLimit()) {
-        return AuthBuildStatus::INVALID_ENCODING;
-    }
-    if (auto text = std::get_if<std::string>(&value)) {
-        return EncodeTextPreview(*text, output, budget);
-    }
-    if (auto bytes = std::get_if<std::vector<uint8_t>>(&value)) {
-        return EncodeBinaryPreview(*bytes, output, budget);
-    }
-    if (auto want = std::get_if<std::shared_ptr<AAFwk::Want>>(&value); want && *want) {
-        return EncodeWant(**want, output, budget);
-    }
-    if (std::holds_alternative<std::shared_ptr<Object>>(value)) {
-        const auto &object = std::get<std::shared_ptr<Object>>(value);
-        if (!object) {
-            output = nullptr;
-            return budget.ConsumeJson(output) ? AuthBuildStatus::SUCCESS : AuthBuildStatus::TOO_LARGE;
-        }
-        if (!path.Enter(*object)) {
-            return AuthBuildStatus::INVALID_ENCODING;
-        }
-        auto status = EncodeEntries(object->value_, output, budget, path);
-        path.Leave(*object);
-        return status;
-    }
-    output = DragDataEncoder::EncodeScalar(value);
-    return budget.ConsumeJson(output) ? AuthBuildStatus::SUCCESS : AuthBuildStatus::TOO_LARGE;
-}
-
-AuthBuildStatus EncodeRecord(const std::shared_ptr<UnifiedRecord> &record, Json &encodedRecords, ContentBudget &budget)
+AuthBuildStatus EncodeRecord(const std::shared_ptr<UnifiedRecord> &record, Json &encodedRecords, size_t &remaining)
 {
     if (!record) {
         return AuthBuildStatus::INVALID_DATA;
@@ -193,26 +41,27 @@ AuthBuildStatus EncodeRecord(const std::shared_ptr<UnifiedRecord> &record, Json 
         return AuthBuildStatus::TOO_LARGE;
     }
     Json node = { { "utdId", std::move(type) }, { "entries", Json::object() } };
-    // EncodeEntries charges its own object braces; the surrounding array charges commas here.
-    auto overhead = node.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace).size() -
-                    JSON_OBJECT_BRACES_BYTES;
-    if (!encodedRecords.empty()) {
-        overhead += JSON_MEMBER_SEPARATOR_BYTES;
-    }
-    if (budget.Remaining() < overhead + JSON_OBJECT_BRACES_BYTES || !budget.Consume(overhead)) {
+    size_t separator = encodedRecords.empty() ? 0 : 1;
+    size_t minimum = SerializedSize(node) + separator;
+    if (minimum > remaining) {
         return AuthBuildStatus::TOO_LARGE;
     }
     auto entries = record->GetEntries();
     if (!entries) {
         return AuthBuildStatus::INVALID_DATA;
     }
-    DragDataEncoder::ObjectPath path;
-    auto status = EncodeEntries(*entries, node["entries"], budget, path);
-    if (status == AuthBuildStatus::INVALID_DATA || status == AuthBuildStatus::INVALID_ENCODING) {
-        return status;
+    size_t available = remaining - minimum + DragDataEncoder::OBJECT_BYTES;
+    auto status = DragDataEncoder::EncodeEntries(*entries, node["entries"], available);
+    if (status == DragDataEncoder::Status::INVALID) {
+        return AuthBuildStatus::INVALID_ENCODING;
     }
+    size_t cost = SerializedSize(node) + separator;
+    if (cost > remaining) {
+        return AuthBuildStatus::INVALID_ENCODING;
+    }
+    remaining -= cost;
     encodedRecords.push_back(std::move(node));
-    return status;
+    return status == DragDataEncoder::Status::COMPLETE ? AuthBuildStatus::SUCCESS : AuthBuildStatus::TOO_LARGE;
 }
 } // namespace
 AuthBuildStatus EncodeDragAuthContent(const DragAuthContext &context, Json &content)
@@ -222,13 +71,14 @@ AuthBuildStatus EncodeDragAuthContent(const DragAuthContext &context, Json &cont
     }
     Json root = { { "sourceTokenId", context.sourceTokenId }, { "targetTokenId", context.targetTokenId },
         { "content", { { "entries", Json::array() } } } };
-    ContentBudget budget;
-    if (!budget.ConsumeJson(root)) {
+    size_t overhead = SerializedSize(root);
+    if (overhead > DRAG_AUTH_MAX_CONTENT_BYTES) {
         return AuthBuildStatus::TOO_LARGE;
     }
+    size_t remaining = DRAG_AUTH_MAX_CONTENT_BYTES - overhead;
     auto records = context.data->GetRecords();
     for (const auto &record : records) {
-        auto status = EncodeRecord(record, root["content"]["entries"], budget);
+        auto status = EncodeRecord(record, root["content"]["entries"], remaining);
         if (status == AuthBuildStatus::INVALID_DATA || status == AuthBuildStatus::INVALID_ENCODING) {
             return status;
         }

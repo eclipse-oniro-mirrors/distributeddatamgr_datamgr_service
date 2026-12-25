@@ -69,6 +69,9 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_ExactProductionBudget_OneExtraByteIsTrun
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
     auto overhead = event.jsonContent.size();
     ASSERT_LT(overhead, DRAG_AUTH_MAX_CONTENT_BYTES);
+    context.data = makeData(DRAG_AUTH_MAX_CONTENT_BYTES - overhead - 1);
+    ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
+    EXPECT_EQ(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES - 1);
     context.data = makeData(DRAG_AUTH_MAX_CONTENT_BYTES - overhead);
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
     EXPECT_EQ(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
@@ -134,6 +137,10 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
 {
     auto want = std::make_shared<AAFwk::Want>();
     want->SetAction("test.drag.action");
+    want->SetElementName("test.bundle", "TestAbility");
+    want->SetModuleName("entry");
+    want->AddEntity("entity.test");
+    want->SetParam("key", std::string("test.value"));
     auto object = std::make_shared<Object>();
     object->value_["want"] = want;
     object->value_["noWant"] = std::shared_ptr<AAFwk::Want>();
@@ -147,8 +154,10 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_WantAndNullHandles_PreservesTypedValues,
     ASSERT_EQ(CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     const auto &value = json["content"]["entries"][0]["entries"][record->GetUtdId()];
-    EXPECT_EQ(value["want"]["kind"], "want");
-    EXPECT_EQ(value["want"]["value"], want->ToString());
+    auto expected = DistributedData::Serializable::json::parse(want->ToString());
+    expected["moduleName"] = "entry";
+    expected["element"]["uri"] = want->GetElement().GetURI();
+    EXPECT_EQ(value.at("want"), expected);
     EXPECT_TRUE(value["noWant"].is_null());
     EXPECT_EQ(value["noPixels"], "[PixelMap]");
     EXPECT_TRUE(value["noObject"].is_null());
@@ -180,11 +189,14 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_PixelMapAtBudgetBoundary_KeepsOnlyComple
     auto json = DistributedData::Serializable::json::parse(event.jsonContent);
     EXPECT_EQ(json["content"]["entries"][0]["entries"][record->GetUtdId()]["pixels"], "[PixelMap]");
     object->value_["a"] = std::string(available + 1, 'x');
+    object->value_["z"] = int32_t(7);
     ASSERT_EQ(builder->Build(context, event), AuthBuildStatus::SUCCESS);
     json = DistributedData::Serializable::json::parse(event.jsonContent);
     const auto &entries = json["content"]["entries"][0]["entries"][record->GetUtdId()];
     EXPECT_TRUE(entries.contains("a"));
     EXPECT_FALSE(entries.contains("pixels"));
+    EXPECT_EQ(entries.at("z"), 7);
+    EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
 }
 
 /**
@@ -225,6 +237,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_EscapingExpansion_UsesSerializedByteLimi
     auto preview = json["content"]["entries"][0]["entries"][data->GetRecords()[0]->GetUtdId()][VALUE_TYPE];
     ASSERT_TRUE(preview.is_string());
     EXPECT_LT(preview.get<std::string>().size(), 2000u);
+    EXPECT_LT(DRAG_AUTH_MAX_CONTENT_BYTES - event.jsonContent.size(), 6u);
 }
 /**
  * @tc.name: Build_InvalidRecordsAndMetadata_FailsWithoutPartialEvent
@@ -262,12 +275,17 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_DeepObjectsAndEscapedKeys_TruncatesKeyAn
     auto data = std::make_shared<UnifiedData>();
     auto object = std::make_shared<Object>();
     object->value_[std::string(2000, '\0')] = std::string("value");
+    object->value_["z"] = int32_t(7);
     auto record = std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object);
     data->SetRecords({ record });
     DragAuthEvent event{ 0, "old", "unchanged" };
     auto builder = CreateDragAuthEventBuilder();
     EXPECT_EQ(builder->Build({ true, 17, 19, data }, event), AuthBuildStatus::SUCCESS);
     EXPECT_LE(event.jsonContent.size(), DRAG_AUTH_MAX_CONTENT_BYTES);
+    auto json = DistributedData::Serializable::json::parse(event.jsonContent);
+    const auto &kept = json["content"]["entries"][0]["entries"][record->GetUtdId()];
+    ASSERT_EQ(kept.size(), 1u);
+    EXPECT_EQ(kept.at("z"), 7);
     object = std::make_shared<Object>();
     auto node = object;
     for (size_t i = 0; i < 66; ++i) {
@@ -429,6 +447,7 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_AliasedAcyclicObjectsAndNumericTypes_Enc
     child->value_["i64"] = int64_t(5000000001);
     child->value_["double"] = double(1.25);
     child->value_["nullObject"] = std::shared_ptr<Object>();
+    child->value_["emptyObject"] = std::make_shared<Object>();
     auto parent = std::make_shared<Object>();
     parent->value_["first"] = child;
     parent->value_["second"] = child;
@@ -443,7 +462,27 @@ HWTEST_F(UdmfDragAuthEncoderTest, Build_AliasedAcyclicObjectsAndNumericTypes_Enc
     EXPECT_EQ(node["first"]["i32"], -7);
     EXPECT_EQ(node["first"]["i64"], 5000000001LL);
     EXPECT_EQ(node["first"]["double"], 1.25);
-    EXPECT_TRUE(node["first"]["nullObject"].is_null());
+    EXPECT_TRUE(node.at("first").at("nullObject").is_null());
+    EXPECT_EQ(node.at("first").at("emptyObject"), DistributedData::Serializable::json::object());
     EXPECT_EQ(json["targetTokenId"], UINT32_MAX);
+}
+
+/**
+ * @tc.name: Build_InvalidUtf8_RejectsInsteadOfReplacing
+ * @tc.desc: Preserve SG validation when a preview contains invalid UTF-8.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfDragAuthEncoderTest, Build_InvalidUtf8_RejectsInsteadOfReplacing, TestSize.Level1)
+{
+    auto data = std::make_shared<UnifiedData>();
+    auto object = std::make_shared<Object>();
+    object->value_[std::string(DRAG_AUTH_MAX_CONTENT_BYTES, 'a')] = true;
+    object->value_["z"] = std::string("x\xFF");
+    data->AddRecord(std::make_shared<UnifiedRecord>(UDType::PLAIN_TEXT, object));
+    DragAuthEvent event{ 1, "old", "unchanged" };
+    auto status = CreateDragAuthEventBuilder()->Build({ true, 17, 19, data }, event);
+    EXPECT_EQ(status, AuthBuildStatus::INVALID_ENCODING);
+    EXPECT_EQ(event.jsonContent, "unchanged");
 }
 } // namespace OHOS::UDMF
