@@ -305,6 +305,30 @@ HWTEST_F(UdmfAuthEventBuilderTest, Build_InvalidUtf8KeysAndValues_RejectWithoutR
 }
 
 /**
+ * @tc.name: Build_ReplacementCharacterAndEmbeddedNull_PreservesKeyAndValue
+ * @tc.desc: Preserve valid U+FFFD and embedded null bytes when checking JSON strings.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(UdmfAuthEventBuilderTest, Build_ReplacementCharacterAndEmbeddedNull_PreservesKeyAndValue, TestSize.Level1)
+{
+    const std::string key = std::string("key") + '\0' + u8"\uFFFD";
+    const std::string value = std::string(u8"\uFFFD") + '\0' + "tail";
+    AuthEventContract contract;
+    contract.encode = [&](const auto &, auto &content) {
+        content[key] = value;
+        return AuthBuildStatus::SUCCESS;
+    };
+    DragAuthContext context;
+    context.crossApplication = true;
+    DragAuthEvent event;
+    ASSERT_EQ(AuthEventBuilder(contract).Build(context, event), AuthBuildStatus::SUCCESS);
+    const auto decoded = DistributedData::Serializable::ToJson(event.jsonContent);
+    ASSERT_TRUE(decoded.contains(key));
+    EXPECT_EQ(decoded.at(key), value);
+}
+
+/**
  * @tc.name: Build_NestedArrayUtf8AndNonFiniteNumber_PreserveOrRejectWholeEvent
  * @tc.desc: Validate nested keys and values without changing Unicode or dropping non-finite numbers.
  * @tc.type: FUNC

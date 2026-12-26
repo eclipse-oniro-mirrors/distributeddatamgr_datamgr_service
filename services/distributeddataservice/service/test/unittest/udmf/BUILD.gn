@@ -1290,6 +1290,7 @@ ohos_unittest("UdmfAuthEventBuilderTest") {
     "${data_service_path}/service/udmf/security_guard",
     "${data_service_path}/framework/include",
   ]
+  deps = [ "${data_service_path}/framework:distributeddatasvcfwk" ]
   external_deps = [
     "json:nlohmann_json_static",
     "udmf:udmf_core",
@@ -1301,7 +1302,6 @@ ohos_unittest("UdmfAuthTimeoutTest") {
   cflags = [ "-D_LIBCPP_HAS_COND_CLOCKWAIT" ]
   module_out_path = module_output_path
   sources = [
-    "${data_service_path}/framework/security_guard/security_guard_delegate.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_timeout_policy.cpp",
@@ -1312,6 +1312,7 @@ ohos_unittest("UdmfAuthTimeoutTest") {
     "${data_service_path}/service/udmf/security_guard",
     "${data_service_path}/framework/include",
   ]
+  deps = [ "${data_service_path}/framework:distributeddatasvcfwk" ]
   external_deps = [
     "hilog:libhilog",
     "json:nlohmann_json_static",
@@ -1332,7 +1333,10 @@ ohos_unittest("UdmfDragAuthEncoderTest") {
     "${data_service_path}/service/udmf/security_guard",
     "${data_service_path}/framework/include",
   ]
-  deps = [ udmf_encoder ]
+  deps = [
+    udmf_encoder,
+    "${data_service_path}/framework:distributeddatasvcfwk",
+  ]
   external_deps = [
     "ability_base:want",
     "hilog:libhilog",
@@ -1367,7 +1371,6 @@ ohos_unittest("UdmfDragAuthCoordinatorTest") {
   cflags = [ "-D_LIBCPP_HAS_COND_CLOCKWAIT" ]
   module_out_path = module_output_path
   sources = [
-    "${data_service_path}/framework/security_guard/security_guard_delegate.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_degradation_policy.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_event_builder.cpp",
     "${data_service_path}/service/udmf/security_guard/auth_timeout_policy.cpp",
@@ -1378,6 +1381,7 @@ ohos_unittest("UdmfDragAuthCoordinatorTest") {
     "${data_service_path}/service/udmf/security_guard",
     "${data_service_path}/framework/include",
   ]
+  deps = [ "${data_service_path}/framework:distributeddatasvcfwk" ]
   external_deps = [
     "hilog:libhilog",
     "json:nlohmann_json_static",
