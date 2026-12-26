@@ -24,8 +24,10 @@ if (udmf_audit_enabled) {
       ubsan = true
     }
 
-    sources = [ "audit_helper.cpp" ]
-    deps = [ "${data_service_path}/service/udmf:drag_data_encoder" ]
+    sources = [
+      "../common/drag_data_encoder.cpp",
+      "audit_helper.cpp",
+    ]
 
     cflags_cc = [
       "-fvisibility=hidden",
@@ -42,10 +44,11 @@ if (udmf_audit_enabled) {
       "-Werror=vla",
     ]
 
-    # Only ValueType and Object declarations are needed. The service reads UnifiedData.
+    # Use only UDMF types here to avoid pulling static udmf_core implementations into the audit library.
     include_dirs = [ "${data_service_path}/framework/include" ]
 
     external_deps = [
+      "ability_base:base",
       "ability_base:want",
       "ability_base:zuri",
       "c_utils:utils",
@@ -53,7 +56,7 @@ if (udmf_audit_enabled) {
       "hilog:libhilog",
       "json:nlohmann_json_static",
       "kv_store:datamgr_common",
-      "udmf:udmf_client",
+      "udmf:udmf_core",
     ]
 
     subsystem_name = "distributeddatamgr"
