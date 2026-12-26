@@ -95,8 +95,8 @@ declare_args() {
 
   datamgr_service_udmf = false
 
-  # Enable drag audit by default only on PC, independently of SG.
-  datamgr_service_udmf_audit = target_platform == "pc"
+  # Products opt in to drag audit independently of SG.
+  datamgr_service_udmf_audit = false
 
   datamgr_service_cloud = true
 
