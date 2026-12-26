@@ -51,6 +51,7 @@ ohos_source_set("drag_data_encoder") {
     "-Oz",
   ]
   external_deps = [
+    "ability_base:base",
     "ability_base:want",
     "ability_base:zuri",
     "c_utils:utils",
