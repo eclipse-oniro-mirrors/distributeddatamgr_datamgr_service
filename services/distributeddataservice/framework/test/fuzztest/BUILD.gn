@@ -21,7 +21,11 @@ group("fuzztest") {
   deps = [
     "autocacheobserver_fuzzer:fuzztest",
     "flowcontrolmanager_fuzzer:fuzztest",
+    "metadata_fuzzer:fuzztest",
     "powermanager_fuzzer:fuzztest",
+    "schemameta_fuzzer:fuzztest",
     "storedebuginfo_fuzzer:fuzztest",
+    "storemetadata_fuzzer:fuzztest",
+    "utils_fuzzer:fuzztest",
   ]
 }

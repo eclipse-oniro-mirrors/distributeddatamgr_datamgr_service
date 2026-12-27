@@ -122,7 +122,8 @@ private:
         UnifiedData &unifiedData, VirtualDataResult &result);
     int32_t ActivateVirtualData(
         const QueryOption &query, const UnifiedData &data, const VirtualActivationContext &context, std::string &uri);
-    int32_t QueryDataCommon(const QueryOption &query, std::vector<UnifiedData> &dataSet, std::shared_ptr<Store> &store);
+    int32_t QueryDataCommon(const QueryOption &query, std::vector<UnifiedData> &dataSet,
+        std::shared_ptr<Store> &store);
     int32_t ProcessUri(const QueryOption &query, UnifiedData &unifiedData);
     int32_t PrepareUriGrant(const QueryOption &query, UnifiedData &data, UriGrantInfo &info);
     int32_t GrantPreparedUris(const QueryOption &query, const UriGrantInfo &info);
@@ -158,8 +159,8 @@ private:
     DistributedData::StoreMetaData BuildMeta(const std::string &storeId, int userId);
     int32_t VerifyUpdatePermission(const QueryOption &query, UnifiedData &unifiedData, std::string &bundleName);
     bool VerifySavedTokenId(std::shared_ptr<Runtime> runtime);
-    int32_t RegisterRemotePullObserver(const std::string &key);
-    int32_t UpdateDelayData(const std::string &key, UnifiedData &unifiedData, Summary &summary);
+    int32_t RegisterRemotePullObserver(const std::string &key, uint32_t tokenId);
+    int32_t UpdateDelayData(const std::string &key, UnifiedData &unifiedData, Summary &summary, uint32_t tokenId);
     int32_t PushDelayDataToRemote(const QueryOption &query, const std::vector<std::string> &devices);
     int32_t FillDelayUnifiedData(const UnifiedKey &key, UnifiedData &unifiedData);
     std::vector<std::string> GetDevicesForDelayData();
@@ -172,7 +173,7 @@ private:
     int32_t AuthorizeDelayData(const QueryOption &query, UnifiedData &data);
     int32_t PrepareDelayData(const QueryOption &query, UnifiedData &data);
     int32_t FinishDragRead(const QueryOption &query, UnifiedKey &key, UnifiedData &data);
-    int32_t SaveDelayInfo(const UnifiedData &data, const DataLoadInfo &info, const std::string &key);
+    int32_t SaveDelayInfo(const UnifiedData &data, const DataLoadInfo &info, const std::string &key, uint32_t tokenId);
     static DelayReadContext GetDelayReadContext(const std::string &key);
     int32_t DeliverAsyncDelayData(
         const QueryOption &query, UnifiedData &data, const DelayReadContext &context, UnifiedKey *storedKey = nullptr);

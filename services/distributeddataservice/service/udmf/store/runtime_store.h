@@ -16,18 +16,20 @@
 #ifndef UDMF_RUNTIMESTORE_H
 #define UDMF_RUNTIMESTORE_H
 
-#include "store.h"
+#include <atomic>
+
 #include "concurrent_map.h"
 #include "kv_store_delegate_manager.h"
 #include "metadata/store_meta_data.h"
+#include "store.h"
 
 namespace OHOS {
 namespace UDMF {
 using DevNameMap = std::map<std::string, std::string>;
 using DevSyncProcessMap = std::map<std::string, DistributedDB::DeviceSyncProcess>;
-class RuntimeStore final : public Store {
+class RuntimeStore final : public Store, public std::enable_shared_from_this<RuntimeStore> {
 public:
-    explicit RuntimeStore(const std::string &storeId);
+    explicit RuntimeStore(const std::string &storeId, int userId);
     ~RuntimeStore();
     Status Put(const UnifiedData &unifiedData, Summary &summary) override;
     Status Get(const std::string &key, UnifiedData &unifiedData) override;
@@ -59,6 +61,7 @@ private:
     std::shared_ptr<DistributedDB::KvStoreDelegateManager> delegateManager_ = nullptr;
     std::shared_ptr<DistributedDB::KvStoreNbDelegate> kvStore_;
     std::string storeId_;
+    int userId_ = -1;
     void SetDelegateManager(const std::string &dataDir, const std::string &appId, const std::string &userId);
     bool SaveMetaData();
     Status GetEntries(const std::string &dataPrefix, std::vector<DistributedDB::Entry> &entries);
@@ -71,11 +74,13 @@ private:
         const DevNameMap &deviceNameMap);
     Status PutSummary(const UnifiedData &unifiedData, Summary &summary, std::vector<DistributedDB::Entry> &entries);
     Status MarkWhenCorrupted(DistributedDB::DBStatus status);
-    void ReleaseStore(DistributedDB::KvStoreNbDelegate *delegate);
+    static void ReleaseStore(DistributedDB::KvStoreNbDelegate *delegate,
+        const std::shared_ptr<DistributedDB::KvStoreDelegateManager> &manager, const std::string &storeId,
+        bool corrupted);
     void UnRegisterAllObserver();
     std::map<std::string, std::shared_ptr<DistributedDB::KvStoreObserver>> observers_ {};
 
-    bool isCorrupted_ = false;
+    std::shared_ptr<std::atomic_bool> isCorrupted_ = std::make_shared<std::atomic_bool>(false);
     bool hasRegisterPullNotify_ = false;
     std::mutex observerMutex_;
 };

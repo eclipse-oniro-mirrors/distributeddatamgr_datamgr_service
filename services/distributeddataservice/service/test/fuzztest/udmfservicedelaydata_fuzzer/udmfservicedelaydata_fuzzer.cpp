@@ -206,7 +206,7 @@ void UpdateDelayDataFuzz(FuzzedDataProvider &provider)
     if (udmfServiceImpl == nullptr) {
         return;
     }
-    udmfServiceImpl->UpdateDelayData(key, data, summary);
+    udmfServiceImpl->UpdateDelayData(key, data, summary, OHOS::IPCSkeleton::GetSelfTokenID());
     udmfServiceImpl->GetDevicesForDelayData();
 }
 

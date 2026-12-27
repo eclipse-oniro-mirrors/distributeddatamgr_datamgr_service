@@ -837,6 +837,40 @@ HWTEST_F(DataShareProxyDataMgrTest, BuildInitMultiValues003, TestSize.Level1)
 }
 
 /**
+ * @tc.name: BuildInitMultiValues004
+ * @tc.desc: Verify single value over MAX_SINGLE_MULTIVALUE_LENGTH is rejected on first-publish
+ * @tc.type: FUNC
+ * @tc.step:
+ *   1. Single value of 4097 chars, maxValueLength=100K (total < max) -> OVER_LIMIT
+ *   2. Single value of exactly 4096 chars, maxValueLength=100K -> SUCCESS
+ *   3. One value 4097 among multiple entries, maxValueLength=100K -> OVER_LIMIT
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareProxyDataMgrTest, BuildInitMultiValues004, TestSize.Level1)
+{
+    ZLOGI("BuildInitMultiValues004 start");
+    // Case 1: oversized single value passes total check but exceeds single limit
+    DataShareProxyData overData;
+    overData.multiValues_["appIdentifier"]["1"] = std::string(4097, 'a');
+    overData.maxValueLength_ = DataProxyMaxValueLength::MAX_LENGTH_100K;
+    EXPECT_EQ(PublishedProxyData::BuildInitMultiValues(overData, "com.test.publisher"), OVER_LIMIT);
+
+    // Case 2: single value exactly at boundary succeeds
+    DataShareProxyData boundaryData;
+    boundaryData.multiValues_["appIdentifier"]["1"] = std::string(4096, 'a');
+    boundaryData.maxValueLength_ = DataProxyMaxValueLength::MAX_LENGTH_100K;
+    EXPECT_EQ(PublishedProxyData::BuildInitMultiValues(boundaryData, "com.test.publisher"), OHOS::DataShare::SUCCESS);
+
+    // Case 3: oversized value among multiple entries is rejected
+    DataShareProxyData mixedData;
+    mixedData.multiValues_["appIdentifier"]["1"] = std::string(100, 'a');
+    mixedData.multiValues_["appIdentifier"]["2"] = std::string(4097, 'b');
+    mixedData.maxValueLength_ = DataProxyMaxValueLength::MAX_LENGTH_100K;
+    EXPECT_EQ(PublishedProxyData::BuildInitMultiValues(mixedData, "com.test.publisher"), OVER_LIMIT);
+    ZLOGI("BuildInitMultiValues004 end");
+}
+
+/**
  * @tc.name: BuildMultiValuesAfterPut001
  * @tc.desc: Verify insert new key, update existing key, and new appIdentifier creation
  * @tc.type: FUNC

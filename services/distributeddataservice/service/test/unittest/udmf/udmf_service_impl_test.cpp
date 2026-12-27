@@ -544,7 +544,7 @@ HWTEST_F(UdmfServiceImplTest, OnUserChangeTest004, TestSize.Level1)
 */
 HWTEST_F(UdmfServiceImplTest, SaveMetaData001, TestSize.Level0)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     
@@ -580,7 +580,7 @@ HWTEST_F(UdmfServiceImplTest, SyncTest001, TestSize.Level0)
 */
 HWTEST_F(UdmfServiceImplTest, ResolveAutoLaunch001, TestSize.Level0)
 {
-    auto store = std::make_shared<RuntimeStore>(STORE_ID);
+    auto store = std::make_shared<RuntimeStore>(STORE_ID, 100);
     bool result = store->Init();
     EXPECT_TRUE(result);
     
@@ -1591,7 +1591,7 @@ HWTEST_F(UdmfServiceImplTest, UpdateDelayData001, TestSize.Level1)
     runtime.key = unifiedKey;
     unifiedData.SetRuntime(runtime);
     Summary summary;
-    auto status = service.UpdateDelayData(key, unifiedData, summary);
+    auto status = service.UpdateDelayData(key, unifiedData, summary, IPCSkeleton::GetSelfTokenID());
     EXPECT_EQ(status, E_DB_ERROR);
 }
 
@@ -1625,10 +1625,10 @@ HWTEST_F(UdmfServiceImplTest, UpdateDelayData002, TestSize.Level1)
     updateData.SetRuntime(runtime);
 
     SetSelfTokenID(callerTokenId);
-    EXPECT_EQ(service.UpdateDelayData(key, updateData, summary), E_NO_PERMISSION);
+    EXPECT_EQ(service.UpdateDelayData(key, updateData, summary, callerTokenId), E_NO_PERMISSION);
 
     SetSelfTokenID(ownerTokenId);
-    EXPECT_NE(service.UpdateDelayData(key, updateData, summary), E_NO_PERMISSION);
+    EXPECT_NE(service.UpdateDelayData(key, updateData, summary, ownerTokenId), E_NO_PERMISSION);
 
     auto store = StoreCache::GetInstance().GetStore(UD_INTENTION_MAP.at(UD_INTENTION_DRAG));
     ASSERT_NE(store, nullptr);
@@ -1665,6 +1665,7 @@ HWTEST_F(UdmfServiceImplTest, PushDelayDataToRemote001, TestSize.Level1)
     QueryOption query;
     query.key = key;
     query.intention = Intention::UD_INTENTION_DRAG;
+    query.tokenId = AccessTokenKit::GetHapTokenID(userId, HAP_BUNDLE_NAME, instIndex);
     std::vector<std::string> deviceIds;
     auto status = service.PushDelayDataToRemote(query, deviceIds);
     EXPECT_EQ(status, E_OK);

@@ -23,7 +23,7 @@ StoreCache &StoreCache::GetInstance()
     static StoreCache instance;
     return instance;
 }
-std::shared_ptr<Store> StoreCache::GetStore(const std::string &intention)
+std::shared_ptr<Store> StoreCache::GetStore(const std::string &intention, uint32_t callerTokenId)
 {
     return intention == "drag" ? AuthStoreRegistry::current : nullptr;
 }

@@ -232,6 +232,7 @@ private:
     sptr<ObjectAssetsRecvListener> objectAssetsRecvListener_ = nullptr;
     sptr<ObjectAssetsSendListener> objectAssetsSendListener_ = nullptr;
     std::atomic<uint32_t> syncCount_{ 0 };
+    std::mutex userIdMutex_;
     std::string userId_;
     std::atomic<bool> isSyncing_{ false };
     ConcurrentMap<uint32_t /* tokenId */, CallbackInfo > callbacks_;

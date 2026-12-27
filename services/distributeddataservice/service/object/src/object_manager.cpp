@@ -964,7 +964,10 @@ void ObjectStoreManager::SetData(const std::string &dataDir, const std::string &
         ZLOGE("Set kvstore config failed, status: %{public}d", status);
         return;
     }
-    userId_ = userId;
+    {
+        std::lock_guard<std::mutex> lock(userIdMutex_);
+        userId_ = userId;
+    }
 }
 
 int32_t ObjectStoreManager::Open()
@@ -1041,7 +1044,12 @@ void ObjectStoreManager::SyncCompleted(
 {
     std::string userId;
     SequenceSyncManager::Result result = SequenceSyncManager::GetInstance()->Process(sequenceId, results, userId);
-    if (result == SequenceSyncManager::SUCCESS_USER_HAS_FINISHED && userId == userId_) {
+    std::string currentUserId;
+    {
+        std::lock_guard<std::mutex> lock(userIdMutex_);
+        currentUserId = userId_;
+    }
+    if (result == SequenceSyncManager::SUCCESS_USER_HAS_FINISHED && userId == currentUserId) {
         SetSyncStatus(false);
         FlushClosedStore();
     }
@@ -1192,7 +1200,12 @@ int32_t ObjectStoreManager::SyncOnStore(
         callback(std::map<std::string, int32_t>());
         return OBJECT_SUCCESS;
     }
-    uint64_t sequenceId = SequenceSyncManager::GetInstance()->AddNotifier(userId_, callback);
+    std::string currentUserId;
+    {
+        std::lock_guard<std::mutex> lock(userIdMutex_);
+        currentUserId = userId_;
+    }
+    uint64_t sequenceId = SequenceSyncManager::GetInstance()->AddNotifier(currentUserId, callback);
 
     int32_t id = AccountDelegate::GetInstance()->GetUserByToken(IPCSkeleton::GetCallingFullTokenID());
     StoreMetaData meta = StoreMetaData(std::to_string(id), Bootstrap::GetInstance().GetProcessLabel(),

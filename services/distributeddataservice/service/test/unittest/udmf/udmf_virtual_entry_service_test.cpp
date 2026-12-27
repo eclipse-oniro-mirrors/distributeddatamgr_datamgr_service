@@ -432,7 +432,7 @@ HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_RuntimeConsumedDuring
  */
 HWTEST_F(UdmfVirtualEntryServiceTest, RegisterVirtualEntry_StoreUnavailable_ReturnNotFound, TestSize.Level0)
 {
-    EXPECT_CALL(account_, QueryForegroundUserId(_)).WillOnce(Return(false));
+    EXPECT_CALL(account_, GetUserByToken(SOURCE_TOKEN)).WillOnce(Return(-1));
     EXPECT_CALL(*store_, Get(_, _)).Times(0);
     EXPECT_EQ(service_.RegisterVirtualEntry(query_.key, 0, MakeServiceEntry(), provider_->AsObject()), E_NOT_FOUND);
     UdmfFuseSessionManager::SessionInfo info;
