@@ -58,7 +58,7 @@
 
 #ifdef UDMF_AUDIT_ENABLED
 #include <parameter.h>
-#include "audit/audit_loader.h"
+#include "audit/audit_helper.h"
 #endif
 
 #ifdef UDMF_SECURITY_GUARD_ENABLED
@@ -422,7 +422,7 @@ int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedD
 #ifdef UDMF_AUDIT_ENABLED
     if (IsEnterpriseDevice()) {
         int32_t userId = IPCSkeleton::GetCallingAppUid() / UID_TRANSFORM_DIVISOR;
-        AuditLoader::GetInstance().ReportDragAuditEvent(unifiedData, userId, query.tokenId, executors_);
+        AuditHelper::ReportDragAuditEvent(unifiedData, userId, query.tokenId, executors_);
     }
 #endif
     return res;

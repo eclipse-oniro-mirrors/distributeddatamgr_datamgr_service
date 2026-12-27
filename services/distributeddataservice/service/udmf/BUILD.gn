@@ -110,21 +110,27 @@ ohos_source_set("udmf_server") {
   defines = []
   if (udmf_audit_enabled) {
     defines += [ "UDMF_AUDIT_ENABLED" ]
-    sources += [ "audit/audit_loader.cpp" ]
-    external_deps += [ "init:libbegetutil" ]
+    sources += [ "audit/audit_helper.cpp" ]
+    external_deps += [
+      "common_event_service:cesfwk_innerkits",
+      "init:libbegetutil",
+    ]
+  }
+
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ "common/drag_data_encoder.cpp" ]
+    external_deps += [ "ability_base:base" ]
   }
 
   if (udmf_security_guard_enabled) {
     defines += [ "UDMF_SECURITY_GUARD_ENABLED" ]
     sources += [
-      "common/drag_data_encoder.cpp",
       "security_guard/auth_degradation_policy.cpp",
       "security_guard/auth_event_builder.cpp",
       "security_guard/auth_timeout_policy.cpp",
       "security_guard/drag_auth_coordinator.cpp",
       "security_guard/drag_auth_event_encoder.cpp",
     ]
-    external_deps += [ "ability_base:base" ]
     deps += [ "${data_service_path}/adapter/security_guard:distributeddata_security_guard" ]
   }
 

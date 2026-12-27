@@ -24,6 +24,7 @@
 #include "folder.h"
 #include "log_print.h"
 #include "plain_text.h"
+#include "temp_udata_loader.h"
 #include "text.h"
 #include "unified_data.h"
 #include "unified_meta.h"
@@ -40,20 +41,51 @@ constexpr int32_t USER_ID = 100;
 constexpr size_t AUDIT_LIMIT = 10 * 1024;
 constexpr size_t DEPTH_LIMIT = 64;
 
+using AuditEntries = std::map<std::string, ValueType>;
+
+static std::shared_ptr<UnifiedRecord> MakeRecord(const AuditEntries &entries)
+{
+    auto record = std::make_shared<UnifiedRecord>();
+    *record->GetInnerEntries() = entries;
+    return record;
+}
+
+static std::string BuildPayload(const std::vector<std::shared_ptr<UnifiedRecord>> &records)
+{
+    return AuditHelper::BuildAuditData(records, SOURCE_ID, TARGET_ID, USER_ID);
+}
+
 static nlohmann::json BuildAuditRecord(const AuditEntries &entries)
 {
-    auto data = std::make_shared<AuditEntries>(entries);
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [data](size_t) { return data; } };
-    return nlohmann::json::parse(AuditHelper::BuildAuditData(event)).at("content").at("entries").at(0);
+    return nlohmann::json::parse(BuildPayload({ MakeRecord(entries) })).at("content").at("entries").at(0);
 }
+
+class UnreadRecord : public UnifiedRecord {
+public:
+    UnreadRecord() : UnifiedRecord(UDType::PLAIN_TEXT, std::string("unused"))
+    {
+    }
+
+    void InitObject() override
+    {
+        read = true;
+        UnifiedRecord::InitObject();
+    }
+
+    bool read = false;
+};
 
 class AuditHelperTest : public testing::Test {
 public:
     void TearDown() override
     {
         publication = {};
+        TempUDataLoader::temporary = false;
+        TempUDataLoader::decodedUser = -1;
+        TempUDataLoader::restored.reset();
     }
 
+    std::shared_ptr<ExecutorPool> pool = std::make_shared<ExecutorPool>();
     EventFwk::CommonEventManager::Publication &publication = EventFwk::CommonEventManager::publication;
 };
 
@@ -295,8 +327,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson001, TestSize.Level1)
     details.insert(std::make_pair("key2", int32_t(456)));
     text->SetDetails(details);
 
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [text](size_t) { return text->GetEntries(); } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
+    auto json = nlohmann::json::parse(BuildPayload({ text }))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson001 end.");
@@ -316,8 +347,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson002, TestSize.Level1)
     plainText->SetContent("test content");
     plainText->SetAbstract("test abstract");
 
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [plainText](size_t) { return plainText->GetEntries(); } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
+    auto json = nlohmann::json::parse(BuildPayload({ plainText }))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson002 end.");
@@ -337,8 +367,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson003, TestSize.Level1)
     file->SetUri("file:///data/test.txt");
     file->SetRemoteUri("file:///data/remote/test.txt");
 
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [file](size_t) { return file->GetEntries(); } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
+    auto json = nlohmann::json::parse(BuildPayload({ file }))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson003 end.");
@@ -359,8 +388,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson004, TestSize.Level1)
     std::vector<uint8_t> rawData = {0x01, 0x02, 0x03, 0x04};
     appRecord->SetRawData(rawData);
 
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [appRecord](size_t) { return appRecord->GetEntries(); } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
+    auto json = nlohmann::json::parse(BuildPayload({ appRecord }))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
 
     ZLOGI("ConvertRecordToJson004 end.");
@@ -454,10 +482,9 @@ HWTEST_F(AuditHelperTest, ConvertObjectToJson001, TestSize.Level1)
     object->value_["key2"] = int32_t(123);
     object->value_["key3"] = true;
 
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["object"] = object;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0]["object"];
+    AuditEntries entries;
+    entries["object"] = object;
+    auto json = nlohmann::json::parse(BuildPayload({ MakeRecord(entries) }))["content"]["entries"][0]["object"];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.contains("key1"));
     EXPECT_TRUE(json.contains("key2"));
@@ -474,12 +501,17 @@ HWTEST_F(AuditHelperTest, ConvertObjectToJson001, TestSize.Level1)
  */
 HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ValidRecords_PublishesOrderedEvent, TestSize.Level1)
 {
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["text"] = std::string("drag");
-    AuditHelper helper;
-    helper.ReportDragAuditEvent(
-        { SOURCE_ID, TARGET_ID, USER_ID, 2, [entries](size_t i) { return i == 0 ? entries : nullptr; } });
-
+    UnifiedData input;
+    Runtime runtime{};
+    runtime.tokenId = SOURCE_ID;
+    input.SetRuntime(runtime);
+    input.SetRecords({ MakeRecord({ { "text", std::string("drag") } }), nullptr });
+    AuditHelper::ReportDragAuditEvent(input, USER_ID, TARGET_ID, pool);
+    input.SetRecords({});
+    EXPECT_EQ(publication.calls, 0);
+    ASSERT_TRUE(pool->pending);
+    pool->pending();
+    EXPECT_EQ(TempUDataLoader::decodedUser, -1);
     ASSERT_EQ(publication.calls, 1);
     EXPECT_TRUE(publication.ordered);
     EXPECT_EQ(publication.action, "usual.event.DRAG_AUDIT");
@@ -504,7 +536,8 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
 {
     constexpr size_t recordCount = 3;
     constexpr int32_t valueStep = 100;
-    auto readEntries = [](size_t index) {
+    UnifiedData input;
+    for (size_t index = 0; index < recordCount; ++index) {
         auto details = std::make_shared<Object>();
         details->value_["key1"] = "entry_value_" + std::to_string(index);
         details->value_["key2"] = static_cast<int32_t>(index * valueStep);
@@ -513,13 +546,11 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
         record->value_["index"] = static_cast<int32_t>(index);
         record->value_["value"] = "value_" + std::to_string(index);
         record->value_["entries"] = details;
-        auto entries = std::make_shared<AuditEntries>();
-        (*entries)["record"] = record;
-        return entries;
-    };
-    AuditHelper helper;
-    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, recordCount, readEntries });
-
+        input.AddRecord(MakeRecord({ { "record", record } }));
+    }
+    AuditHelper::ReportDragAuditEvent(input, USER_ID, TARGET_ID, pool);
+    ASSERT_TRUE(pool->pending);
+    pool->pending();
     ASSERT_EQ(publication.calls, 1);
     const auto data = nlohmann::json::parse(publication.payload);
     const auto &records = data.at("content").at("entries");
@@ -539,30 +570,90 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_NestedRecords_PreservesPublishedC
 
 /**
  * @tc.name: ReportDragAuditEvent_PublishFailure_DoesNotRetry
- * @tc.desc: An empty event needs no reader and is published only once on failure.
+ * @tc.desc: An event without records is published only once on failure.
  * @tc.type: FUNC
  * @tc.author: agent
  */
 HWTEST_F(AuditHelperTest, ReportDragAuditEvent_PublishFailure_DoesNotRetry, TestSize.Level1)
 {
     publication.result = -1;
-    AuditHelper helper;
-    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, 0, nullptr });
+    AuditHelper::ReportDragAuditEvent(UnifiedData(), USER_ID, TARGET_ID, pool);
+    ASSERT_TRUE(pool->pending);
+    pool->pending();
     ASSERT_EQ(publication.calls, 1);
     const auto data = nlohmann::json::parse(publication.payload);
     EXPECT_EQ(data.at("content").at("entries"), nlohmann::json::array());
 }
 
 /**
- * @tc.name: ReportDragAuditEvent_MissingReader_SkipsPublication
- * @tc.desc: Reject a nonempty event without an entry reader.
+ * @tc.name: ReportDragAuditEvent_ExecutorUnavailable_SkipsPublication
+ * @tc.desc: Skip publication when the executor is missing or rejects the task.
  * @tc.type: FUNC
  * @tc.author: agent
  */
-HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, TestSize.Level1)
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_ExecutorUnavailable_SkipsPublication, TestSize.Level1)
 {
-    AuditHelper helper;
-    helper.ReportDragAuditEvent({ SOURCE_ID, TARGET_ID, USER_ID, 1, nullptr });
+    UnifiedData input;
+    AuditHelper::ReportDragAuditEvent(input, USER_ID, TARGET_ID, nullptr);
+    pool->reject = true;
+    AuditHelper::ReportDragAuditEvent(input, USER_ID, TARGET_ID, pool);
+    EXPECT_EQ(pool->attempts, 1);
+    EXPECT_FALSE(pool->pending);
+    EXPECT_EQ(publication.calls, 0);
+}
+
+/**
+ * @tc.name: ReportDragAuditEvent_TempDecodeFailed_SkipsPublication
+ * @tc.desc: Do not publish temporary data when restoration fails.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_TempDecodeFailed_SkipsPublication, TestSize.Level1)
+{
+    TempUDataLoader::temporary = true;
+    AuditHelper::ReportDragAuditEvent(UnifiedData(), USER_ID, TARGET_ID, pool);
+    ASSERT_TRUE(pool->pending);
+    pool->pending();
+    EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
+    EXPECT_EQ(publication.calls, 0);
+}
+
+/**
+ * @tc.name: ReportDragAuditEvent_TempDecoded_PublishesRestoredRecord
+ * @tc.desc: Use decoded data and a zero source token without runtime metadata.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_TempDecoded_PublishesRestoredRecord, TestSize.Level1)
+{
+    TempUDataLoader::temporary = true;
+    TempUDataLoader::restored = MakeRecord({ { "text", std::string("restored") } });
+    AuditHelper::ReportDragAuditEvent(UnifiedData(), USER_ID, TARGET_ID, pool);
+    ASSERT_TRUE(pool->pending);
+    pool->pending();
+    EXPECT_EQ(TempUDataLoader::decodedUser, USER_ID);
+    ASSERT_EQ(publication.calls, 1);
+    auto event = nlohmann::json::parse(publication.payload);
+    EXPECT_EQ(event.at("sourceTokenId"), 0U);
+    EXPECT_EQ(event.at("content").at("entries").at(0).at("text"), "restored");
+}
+
+/**
+ * @tc.name: ReportDragAuditEvent_InvalidGraph_SkipsPublication
+ * @tc.desc: Reject a cyclic record before calling the event service.
+ * @tc.type: FUNC
+ * @tc.author: agent
+ */
+HWTEST_F(AuditHelperTest, ReportDragAuditEvent_InvalidGraph_SkipsPublication, TestSize.Level1)
+{
+    auto child = std::make_shared<Object>();
+    UnifiedData input;
+    input.AddRecord(MakeRecord({ { "object", child } }));
+    AuditHelper::ReportDragAuditEvent(input, USER_ID, TARGET_ID, pool);
+    ASSERT_TRUE(pool->pending);
+    child->value_["self"] = child;
+    pool->pending();
+    child->value_.clear();
     EXPECT_EQ(publication.calls, 0);
 }
 
@@ -574,17 +665,12 @@ HWTEST_F(AuditHelperTest, ReportDragAuditEvent_MissingReader_SkipsPublication, T
  */
 HWTEST_F(AuditHelperTest, BuildAuditData_InvalidUtf8Expansion_KeepsPreviousRecord, TestSize.Level1)
 {
-    size_t reads = 0;
-    auto readEntries = [&reads](size_t i) {
-        ++reads;
-        auto entries = std::make_shared<AuditEntries>();
-        (*entries)["text"] = i == 0 ? std::string("first") : std::string(AUDIT_LIMIT / 2, '\xFF');
-        return entries;
-    };
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, readEntries };
-    const auto data = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
+    auto first = MakeRecord({ { "text", std::string("first") } });
+    auto invalid = MakeRecord({ { "text", std::string(AUDIT_LIMIT / 2, '\xFF') } });
+    auto tail = std::make_shared<UnreadRecord>();
+    const auto data = nlohmann::json::parse(BuildPayload({ first, invalid, tail }));
     const auto &records = data.at("content").at("entries");
-    EXPECT_EQ(reads, 2U);
+    EXPECT_FALSE(tail->read);
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records.at(0).at("text"), "first");
 }
@@ -608,10 +694,7 @@ HWTEST_F(AuditHelperTest, MultiRecordLimitTest001, TestSize.Level1)
         data.AddRecord(text);
     }
 
-    auto records = data.GetRecords();
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, records.size(),
-        [records](size_t i) { return records.at(i)->GetEntries(); } };
-    auto payload = AuditHelper::BuildAuditData(event);
+    auto payload = BuildPayload(data.GetRecords());
     ASSERT_FALSE(payload.empty());
     EXPECT_LE(payload.size(), AUDIT_LIMIT);
     EXPECT_FALSE(nlohmann::json::parse(payload)["content"]["entries"].empty());
@@ -674,8 +757,7 @@ HWTEST_F(AuditHelperTest, ConvertRecordToJson_NullRecord_EmptyObject, TestSize.L
 {
     ZLOGI("ConvertRecordToJson_NullRecord_EmptyObject begin.");
 
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [](size_t) { return nullptr; } };
-    auto json = nlohmann::json::parse(AuditHelper::BuildAuditData(event))["content"]["entries"][0];
+    auto json = nlohmann::json::parse(BuildPayload({ nullptr }))["content"]["entries"][0];
     EXPECT_TRUE(json.is_object());
     EXPECT_TRUE(json.empty());
 
@@ -694,11 +776,10 @@ HWTEST_F(AuditHelperTest, BuildAuditData_SharedObjects_PreservesAuditSchema, Tes
     child->value_["text"] = std::string("hello");
     child->value_["nullObject"] = std::shared_ptr<Object>();
     child->value_["emptyObject"] = std::make_shared<Object>();
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["one"] = child;
-    (*entries)["two"] = child;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto payload = AuditHelper::BuildAuditData(event);
+    AuditEntries entries;
+    entries["one"] = child;
+    entries["two"] = child;
+    auto payload = BuildPayload({ MakeRecord(entries) });
     auto root = nlohmann::json::parse(payload);
     EXPECT_EQ(root["sourceTokenId"], SOURCE_ID);
     EXPECT_EQ(root["targetTokenId"], TARGET_ID);
@@ -720,17 +801,14 @@ HWTEST_F(AuditHelperTest, BuildAuditData_SharedObjects_PreservesAuditSchema, Tes
  */
 HWTEST_F(AuditHelperTest, BuildAuditData_CycleInSecondRecord_DiscardsEntireEvent, TestSize.Level1)
 {
-    auto first = std::make_shared<AuditEntries>();
-    (*first)["text"] = std::string("valid");
-    auto second = std::make_shared<AuditEntries>();
+    auto first = MakeRecord({ { "text", std::string("valid") } });
     auto child = std::make_shared<Object>();
     child->value_["self"] = child;
-    (*second)["object"] = child;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 2, [first, second](size_t i) { return i == 0 ? first : second; } };
-    auto payload = AuditHelper::BuildAuditData(event);
+    auto records = std::vector{ first, MakeRecord({ { "object", child } }) };
+    auto payload = BuildPayload(records);
     child->value_.erase("self");
     EXPECT_TRUE(payload.empty());
-    EXPECT_FALSE(AuditHelper::BuildAuditData(event).empty());
+    EXPECT_FALSE(BuildPayload(records).empty());
 }
 
 /**
@@ -741,18 +819,17 @@ HWTEST_F(AuditHelperTest, BuildAuditData_CycleInSecondRecord_DiscardsEntireEvent
  */
 HWTEST_F(AuditHelperTest, BuildAuditData_DepthLimit_RejectsValueBeyondLimit, TestSize.Level1)
 {
-    auto entries = std::make_shared<AuditEntries>();
+    AuditEntries entries;
     auto node = std::make_shared<Object>();
-    (*entries)["root"] = node;
+    entries["root"] = node;
     for (size_t i = 1; i < DEPTH_LIMIT; ++i) {
         auto child = std::make_shared<Object>();
         node->value_["child"] = child;
         node = child;
     }
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    EXPECT_FALSE(AuditHelper::BuildAuditData(event).empty());
+    EXPECT_FALSE(BuildPayload({ MakeRecord(entries) }).empty());
     node->value_["leaf"] = true;
-    EXPECT_TRUE(AuditHelper::BuildAuditData(event).empty());
+    EXPECT_TRUE(BuildPayload({ MakeRecord(entries) }).empty());
 }
 
 /**
@@ -763,16 +840,13 @@ HWTEST_F(AuditHelperTest, BuildAuditData_DepthLimit_RejectsValueBeyondLimit, Tes
  */
 HWTEST_F(AuditHelperTest, BuildAuditData_LargeRecords_StopsReadingAtBudget, TestSize.Level1)
 {
-    auto entries = std::make_shared<AuditEntries>();
+    AuditEntries entries;
     const std::string text(AUDIT_LIMIT / 2, 'x');
-    (*entries)["text"] = text;
-    size_t reads = 0;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 3, [entries, &reads](size_t) {
-        ++reads;
-        return entries;
-    } };
-    auto payload = AuditHelper::BuildAuditData(event);
-    EXPECT_EQ(reads, 2u);
+    entries["text"] = text;
+    auto record = MakeRecord(entries);
+    auto unused = std::make_shared<UnreadRecord>();
+    auto payload = BuildPayload({ record, record, unused });
+    EXPECT_FALSE(unused->read);
     EXPECT_EQ(payload.size(), AUDIT_LIMIT);
     auto records = nlohmann::json::parse(payload)["content"]["entries"];
     ASSERT_EQ(records.size(), 2u);
@@ -793,11 +867,10 @@ HWTEST_F(AuditHelperTest, BuildAuditData_OversizedKeyBeforePixelMap_KeepsNestedP
 {
     auto child = std::make_shared<Object>();
     child->value_["pixels"] = std::shared_ptr<Media::PixelMap>();
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)[std::string(AUDIT_LIMIT, 'a')] = true;
-    (*entries)["image"] = child;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto root = nlohmann::json::parse(AuditHelper::BuildAuditData(event));
+    AuditEntries entries;
+    entries[std::string(AUDIT_LIMIT, 'a')] = true;
+    entries["image"] = child;
+    auto root = nlohmann::json::parse(BuildPayload({ MakeRecord(entries) }));
     const auto &record = root.at("content").at("entries").at(0);
     ASSERT_EQ(record.size(), 1u);
     EXPECT_EQ(record.at("image").at("pixels"), "[PixelMap]");
@@ -812,18 +885,17 @@ HWTEST_F(AuditHelperTest, BuildAuditData_OversizedKeyBeforePixelMap_KeepsNestedP
 HWTEST_F(AuditHelperTest, BuildAuditData_NestedEscapedText_UsesWholeEventBudget, TestSize.Level1)
 {
     auto child = std::make_shared<Object>();
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["nested"] = child;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
+    AuditEntries entries;
+    entries["nested"] = child;
     std::string prefix = "\"\\\n";
     prefix.push_back('\0');
     child->value_["text"] = prefix;
-    size_t overhead = AuditHelper::BuildAuditData(event).size();
+    size_t overhead = BuildPayload({ MakeRecord(entries) }).size();
     ASSERT_LT(overhead, AUDIT_LIMIT - 1);
     prefix.append(AUDIT_LIMIT - 1 - overhead, 'x');
     for (const auto &suffix : { "", "y", "yz", "中" }) {
         child->value_["text"] = prefix + suffix;
-        auto payload = AuditHelper::BuildAuditData(event);
+        auto payload = BuildPayload({ MakeRecord(entries) });
         bool fitsByte = suffix[0] == 'y';
         EXPECT_EQ(payload.size(), fitsByte ? AUDIT_LIMIT : AUDIT_LIMIT - 1);
         auto root = nlohmann::json::parse(payload);
@@ -839,16 +911,15 @@ HWTEST_F(AuditHelperTest, BuildAuditData_NestedEscapedText_UsesWholeEventBudget,
  */
 HWTEST_F(AuditHelperTest, BuildAuditData_MixedBinaryWidths_KeepsLongestPrefix, TestSize.Level1)
 {
-    auto entries = std::make_shared<AuditEntries>();
+    AuditEntries entries;
     std::vector<uint8_t> bytes{ 9, 10, 99, 100, 255 };
-    (*entries)["bytes"] = bytes;
-    (*entries)["a"] = std::string();
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto overhead = AuditHelper::BuildAuditData(event).size();
+    entries["bytes"] = bytes;
+    entries["a"] = std::string();
+    auto overhead = BuildPayload({ MakeRecord(entries) }).size();
     ASSERT_LT(overhead, AUDIT_LIMIT);
-    (*entries)["a"] = std::string(AUDIT_LIMIT - overhead, 'x');
-    std::get<std::vector<uint8_t>>((*entries)["bytes"]).push_back(0);
-    auto payload = AuditHelper::BuildAuditData(event);
+    entries["a"] = std::string(AUDIT_LIMIT - overhead, 'x');
+    std::get<std::vector<uint8_t>>(entries["bytes"]).push_back(0);
+    auto payload = BuildPayload({ MakeRecord(entries) });
     EXPECT_EQ(payload.size(), AUDIT_LIMIT);
     auto root = nlohmann::json::parse(payload);
     EXPECT_EQ(root["content"]["entries"][0]["bytes"]["bytes"], nlohmann::json(bytes));
@@ -864,10 +935,9 @@ HWTEST_F(AuditHelperTest, BuildAuditData_OversizedWant_KeepsStructuredAction, Te
 {
     auto want = std::make_shared<AAFwk::Want>();
     want->SetAction(std::string(AUDIT_LIMIT, '"'));
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["want"] = want;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto payload = AuditHelper::BuildAuditData(event);
+    AuditEntries entries;
+    entries["want"] = want;
+    auto payload = BuildPayload({ MakeRecord(entries) });
     EXPECT_LE(payload.size(), AUDIT_LIMIT);
     EXPECT_GE(payload.size(), AUDIT_LIMIT - 1);
     auto value = nlohmann::json::parse(payload)["content"]["entries"][0]["want"];
@@ -889,10 +959,9 @@ HWTEST_F(AuditHelperTest, BuildAuditData_LargeWantExtras_KeepsOnlyCompleteItems,
     want->AddEntity("first");
     want->AddEntity(std::string(AUDIT_LIMIT + 1, 'z'));
     want->SetParam("large", std::string(AUDIT_LIMIT + 1, 'x'));
-    auto entries = std::make_shared<AuditEntries>();
-    (*entries)["want"] = want;
-    AuditEvent event{ SOURCE_ID, TARGET_ID, USER_ID, 1, [entries](size_t) { return entries; } };
-    auto payload = AuditHelper::BuildAuditData(event);
+    AuditEntries entries;
+    entries["want"] = want;
+    auto payload = BuildPayload({ MakeRecord(entries) });
     ASSERT_LE(payload.size(), AUDIT_LIMIT);
     auto value = nlohmann::json::parse(payload)["content"]["entries"][0]["want"];
     EXPECT_EQ(value.at("entities"), nlohmann::json::array({ "first" }));

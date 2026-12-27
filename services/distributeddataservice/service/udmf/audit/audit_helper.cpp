@@ -17,22 +17,22 @@
 #include "audit_helper.h"
 
 #include <chrono>
+#include <utility>
 
 #include "../common/drag_data_encoder.h"
 #include "common_event_data.h"
 #include "common_event_manager.h"
 #include "common_event_publish_info.h"
 #include "log_print.h"
-#include "visibility.h"
+#include "temp_udata_loader.h"
 #include "want.h"
 
 namespace OHOS {
 namespace UDMF {
 
 constexpr const char *DRAG_AUDIT_EVENT = "usual.event.DRAG_AUDIT";
-static constexpr size_t MAX_DATA_SIZE = DragDataEncoder::MAX_CONTENT_BYTES;
 
-int32_t AuditHelper::PublishAuditEvent(const std::string &auditData)
+static void PublishAuditEvent(const std::string &auditData)
 {
     AAFwk::Want want;
     want.SetAction(DRAG_AUDIT_EVENT);
@@ -47,34 +47,32 @@ int32_t AuditHelper::PublishAuditEvent(const std::string &auditData)
     } else {
         ZLOGI("Drag audit event published successfully");
     }
-    return ret;
 }
 
-std::string AuditHelper::BuildAuditData(const AuditEvent &event)
+std::string AuditHelper::BuildAuditData(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
+    uint32_t sourceTokenId, uint32_t targetTokenId, int32_t userId)
 {
-    if (event.recordCount > 0 && !event.readEntries) {
-        return {};
-    }
+    constexpr size_t MAX_DATA_SIZE = DragDataEncoder::MAX_CONTENT_BYTES;
     nlohmann::json root;
-    root["sourceTokenId"] = event.sourceTokenId;
-    root["targetTokenId"] = event.targetTokenId;
-    root["userId"] = event.userId;
+    root["sourceTokenId"] = sourceTokenId;
+    root["targetTokenId"] = targetTokenId;
+    root["userId"] = userId;
     auto now = std::chrono::system_clock::now().time_since_epoch();
     root["happenTime"] = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    auto &records = root["content"]["entries"];
-    records = nlohmann::json::array();
+    auto &outputRecords = root["content"]["entries"];
+    outputRecords = nlohmann::json::array();
     size_t overhead = DragDataEncoder::SerializedSize(root);
     if (overhead >= MAX_DATA_SIZE) {
         ZLOGE("Fixed overhead %{public}zu exceeds limit", overhead);
         return {};
     }
     size_t remaining = MAX_DATA_SIZE - overhead;
-    for (size_t i = 0; i < event.recordCount; ++i) {
-        size_t separator = records.empty() ? 0 : 1;
+    for (const auto &source : records) {
+        size_t separator = outputRecords.empty() ? 0 : 1;
         if (remaining < separator + DragDataEncoder::OBJECT_BYTES) {
             break;
         }
-        auto entries = event.readEntries(i);
+        auto entries = source ? source->GetEntries() : nullptr;
         auto record = nlohmann::json::object();
         size_t available = remaining - separator;
         if (entries &&
@@ -87,29 +85,46 @@ std::string AuditHelper::BuildAuditData(const AuditEvent &event)
             break;
         }
         remaining -= cost;
-        records.push_back(std::move(record));
+        outputRecords.push_back(std::move(record));
     }
 
     auto result = root.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace);
-    while (result.size() > MAX_DATA_SIZE && !records.empty()) {
-        records.erase(records.size() - 1);
+    while (result.size() > MAX_DATA_SIZE && !outputRecords.empty()) {
+        outputRecords.erase(outputRecords.size() - 1);
         result = root.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace);
     }
     return result.size() <= MAX_DATA_SIZE ? result : std::string{};
 }
 
-void AuditHelper::ReportDragAuditEvent(const AuditEvent &event)
+void AuditHelper::ReportDragAuditEvent(
+    const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId, const std::shared_ptr<ExecutorPool> &executors)
 {
-    auto auditData = BuildAuditData(event);
-    if (!auditData.empty()) {
-        PublishAuditEvent(auditData);
+    if (executors == nullptr) {
+        ZLOGE("Audit executor is unavailable");
+        return;
+    }
+    auto runtime = unifiedData.GetRuntime();
+    uint32_t sourceTokenId = runtime ? runtime->tokenId : 0;
+    auto task = [data = unifiedData, userId, tokenId, sourceTokenId]() {
+        std::vector<std::shared_ptr<UnifiedRecord>> records;
+        if (TempUDataLoader::IsTempUData(data)) {
+            UnifiedData decoded;
+            if (!TempUDataLoader::Decode(data, decoded, userId)) {
+                ZLOGE("Restore temp unified data failed");
+                return;
+            }
+            records = decoded.GetRecords();
+        } else {
+            records = data.GetRecords();
+        }
+        auto auditData = BuildAuditData(records, sourceTokenId, tokenId, userId);
+        if (!auditData.empty()) {
+            PublishAuditEvent(auditData);
+        }
+    };
+    if (executors->Execute(std::move(task)) == ExecutorPool::INVALID_TASK_ID) {
+        ZLOGE("Audit task rejected");
     }
 }
 } // namespace UDMF
 } // namespace OHOS
-
-API_EXPORT std::shared_ptr<OHOS::UDMF::IAuditHelper> Create() asm("CreateAuditHelper");
-std::shared_ptr<OHOS::UDMF::IAuditHelper> Create()
-{
-    return std::make_shared<OHOS::UDMF::AuditHelper>();
-}

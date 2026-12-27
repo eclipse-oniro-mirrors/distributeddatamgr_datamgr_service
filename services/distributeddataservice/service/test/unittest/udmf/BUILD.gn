@@ -28,15 +28,16 @@ udmf_sg_sources = [
   "${data_service_path}/service/udmf/security_guard/auth_timeout_policy.cpp",
   "${data_service_path}/service/udmf/security_guard/drag_auth_coordinator.cpp",
   "${data_service_path}/service/udmf/security_guard/drag_auth_event_encoder.cpp",
-  udmf_encoder_source,
 ]
 
 udmf_audit_sources = []
 udmf_audit_defines = []
+udmf_audit_deps = []
 if (udmf_audit_enabled) {
   udmf_audit_sources =
-      [ "${data_service_path}/service/udmf/audit/audit_loader.cpp" ]
+      [ "${data_service_path}/service/udmf/audit/audit_helper.cpp" ]
   udmf_audit_defines = [ "UDMF_AUDIT_ENABLED" ]
+  udmf_audit_deps = [ "common_event_service:cesfwk_innerkits" ]
 }
 
 # AccessToken TDD state is process-local and cannot authorize IPC to the DM SA.
@@ -300,7 +301,9 @@ template("udmf_service_impl_mock_test") {
       "udmf:utd_client",
       "udmf:virtual_entry_provider_proxy",
     ]
-    if (invoker.security_guard_enabled) {
+    external_deps += udmf_audit_deps
+    if (udmf_audit_enabled || invoker.security_guard_enabled) {
+      sources += [ udmf_encoder_source ]
       external_deps += [
         "ability_base:base",
         "kv_store:datamgr_common",
@@ -561,7 +564,9 @@ ohos_unittest("UdmfServiceStubMockTest") {
     "udmf:utd_client",
     "udmf:virtual_entry_provider_proxy",
   ]
-  if (udmf_security_guard_enabled) {
+  external_deps += udmf_audit_deps
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ udmf_encoder_source ]
     external_deps += [
       "ability_base:base",
       "kv_store:datamgr_common",
@@ -776,7 +781,9 @@ ohos_unittest("UdmfVirtualEntryServiceTest") {
     "udmf:utd_client",
     "udmf:virtual_entry_provider_proxy",
   ]
-  if (udmf_security_guard_enabled) {
+  external_deps += udmf_audit_deps
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ udmf_encoder_source ]
     external_deps += [
       "ability_base:base",
       "kv_store:datamgr_common",
@@ -942,7 +949,9 @@ ohos_unittest("UdmfServiceImplDbCorruptionMockTest") {
     "udmf:udmf_client",
     "udmf:virtual_entry_provider_proxy",
   ]
-  if (udmf_security_guard_enabled) {
+  external_deps += udmf_audit_deps
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ udmf_encoder_source ]
     external_deps += [ "kv_store:datamgr_common" ]
   }
 
@@ -1063,7 +1072,9 @@ ohos_unittest("UdmfDelayDataContainerTest") {
     "udmf:utd_client",
     "udmf:virtual_entry_provider_proxy",
   ]
-  if (udmf_security_guard_enabled) {
+  external_deps += udmf_audit_deps
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ udmf_encoder_source ]
     external_deps += [ "kv_store:datamgr_common" ]
   }
 
@@ -1176,7 +1187,9 @@ ohos_unittest("UdmfObserverTest") {
     "udmf:utd_client",
     "udmf:virtual_entry_provider_proxy",
   ]
-  if (udmf_security_guard_enabled) {
+  external_deps += udmf_audit_deps
+  if (udmf_audit_enabled || udmf_security_guard_enabled) {
+    sources += [ udmf_encoder_source ]
     external_deps += [ "kv_store:datamgr_common" ]
   }
 
@@ -1216,34 +1229,6 @@ ohos_unittest("UdmfDragDataEncoderTest") {
 }
 
 if (udmf_audit_enabled) {
-  ohos_unittest("AuditLoaderTest") {
-    module_out_path = module_output_path
-    sources = [
-      "${data_service_path}/service/udmf/audit/audit_loader.cpp",
-      "audit_loader_test.cpp",
-    ]
-    include_dirs = [
-      "audit_mock/loader",
-      "${data_service_path}/framework/include",
-      "${data_service_path}/service/udmf/audit",
-    ]
-    cflags = [
-      "-Ddlclose=FakeDlclose",
-      "-Ddlerror=FakeDlerror",
-      "-Ddlopen=FakeDlopen",
-      "-Ddlsym=FakeDlsym",
-      "-fno-access-control",
-    ]
-    external_deps = [
-      "ability_base:want",
-      "c_utils:utils",
-      "googletest:gtest_main",
-      "hilog:libhilog",
-      "kv_store:datamgr_common",
-      "udmf:udmf_core",
-    ]
-  }
-
   ohos_unittest("AuditHelperTest") {
     module_out_path = module_output_path
     sources = [
@@ -1431,10 +1416,7 @@ group("unittests") {
     ":UdmfVirtualEntryServiceTest",
   ]
   if (udmf_audit_enabled) {
-    deps += [
-      ":AuditHelperTest",
-      ":AuditLoaderTest",
-    ]
+    deps += [ ":AuditHelperTest" ]
   }
   if (udmf_audit_enabled || udmf_security_guard_enabled) {
     deps += [ ":UdmfDragDataEncoderTest" ]

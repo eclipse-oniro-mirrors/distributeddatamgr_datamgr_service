@@ -15,21 +15,23 @@
 #ifndef DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_AUDIT_HELPER_H
 #define DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_AUDIT_HELPER_H
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
-#include "i_audit_helper.h"
+#include "executor_pool.h"
+#include "unified_data.h"
 
 namespace OHOS {
 namespace UDMF {
 
-class AuditHelper : public IAuditHelper {
+class AuditHelper {
 public:
-    void ReportDragAuditEvent(const AuditEvent &event) override;
-    static std::string BuildAuditData(const AuditEvent &event);
-
-private:
-    static int32_t PublishAuditEvent(const std::string &auditData);
+    static void ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
+        const std::shared_ptr<ExecutorPool> &executors);
+    static std::string BuildAuditData(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
+        uint32_t sourceTokenId, uint32_t targetTokenId, int32_t userId);
 };
 
 } // namespace UDMF
