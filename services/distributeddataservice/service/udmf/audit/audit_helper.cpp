@@ -52,7 +52,7 @@ static void PublishAuditEvent(const std::string &auditData)
 std::string AuditHelper::BuildAuditData(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
     uint32_t sourceTokenId, uint32_t targetTokenId, int32_t userId)
 {
-    constexpr size_t MAX_DATA_SIZE = DragDataEncoder::MAX_CONTENT_BYTES;
+    constexpr size_t maxDataSize = DragDataEncoder::MAX_CONTENT_BYTES;
     nlohmann::json root;
     root["sourceTokenId"] = sourceTokenId;
     root["targetTokenId"] = targetTokenId;
@@ -62,11 +62,11 @@ std::string AuditHelper::BuildAuditData(const std::vector<std::shared_ptr<Unifie
     auto &outputRecords = root["content"]["entries"];
     outputRecords = nlohmann::json::array();
     size_t overhead = DragDataEncoder::SerializedSize(root);
-    if (overhead >= MAX_DATA_SIZE) {
+    if (overhead >= maxDataSize) {
         ZLOGE("Fixed overhead %{public}zu exceeds limit", overhead);
         return {};
     }
-    size_t remaining = MAX_DATA_SIZE - overhead;
+    size_t remaining = maxDataSize - overhead;
     for (const auto &source : records) {
         size_t separator = outputRecords.empty() ? 0 : 1;
         if (remaining < separator + DragDataEncoder::OBJECT_BYTES) {
@@ -89,11 +89,11 @@ std::string AuditHelper::BuildAuditData(const std::vector<std::shared_ptr<Unifie
     }
 
     auto result = root.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace);
-    while (result.size() > MAX_DATA_SIZE && !outputRecords.empty()) {
+    while (result.size() > maxDataSize && !outputRecords.empty()) {
         outputRecords.erase(outputRecords.size() - 1);
         result = root.dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace);
     }
-    return result.size() <= MAX_DATA_SIZE ? result : std::string{};
+    return result.size() <= maxDataSize ? result : std::string{};
 }
 
 void AuditHelper::ReportDragAuditEvent(
