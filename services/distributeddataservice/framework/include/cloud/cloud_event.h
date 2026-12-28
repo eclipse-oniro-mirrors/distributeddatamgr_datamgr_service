@@ -16,6 +16,7 @@
 #ifndef OHOS_DISTRIBUTED_DATA_SERVICES_FRAMEWORK_CLOUD_CLOUD_EVENT_H
 #define OHOS_DISTRIBUTED_DATA_SERVICES_FRAMEWORK_CLOUD_CLOUD_EVENT_H
 
+#include <cstdint>
 #include <string>
 
 #include "eventcenter/event.h"
@@ -52,15 +53,18 @@ public:
     };
 
     CloudEvent(int32_t evtId, StoreInfo storeInfo, CallingInfo callingInfo = {});
+    CloudEvent(int32_t evtId, StoreInfo storeInfo, CallingInfo callingInfo, uint32_t autoSyncIntervalMs);
     ~CloudEvent() = default;
     const StoreInfo &GetStoreInfo() const;
     const CallingInfo &GetCallingInfo() const;
     int32_t GetEventId() const;
+    uint32_t GetAutoSyncIntervalMs() const;
 
 private:
     int32_t eventId_;
     StoreInfo storeInfo_;
     CallingInfo callingInfo_;
+    uint32_t autoSyncIntervalMs_ = 0;
 };
 } // namespace OHOS::DistributedData
 #endif // OHOS_DISTRIBUTED_DATA_SERVICES_FRAMEWORK_CLOUD_CLOUD_EVENT_H

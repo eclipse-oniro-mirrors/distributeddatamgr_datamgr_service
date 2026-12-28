@@ -1350,7 +1350,8 @@ void RdbServiceImpl::SaveOpenedMeta(const RdbSyncerParam &param, StoreMetaData &
     }
 }
 
-int32_t RdbServiceImpl::RegisterMatrix(const RdbSyncerParam &param, DistributedRdb::MatrixFileInfo &fileInfo)
+int32_t RdbServiceImpl::RegisterMatrix(
+    const RdbSyncerParam &param, DistributedRdb::MatrixFileInfo &fileInfo, uint32_t autoSyncIntervalMs)
 {
     if (!IsValidParam(param) || !IsValidAccess(param.bundleName_, param.storeName_)) {
         ZLOGE("bundleName:%{public}s, storeName:%{public}s. Permission error", param.bundleName_.c_str(),
@@ -1363,7 +1364,7 @@ int32_t RdbServiceImpl::RegisterMatrix(const RdbSyncerParam &param, DistributedR
         ZLOGE("Load metadata failed, bundleName:%{public}s", param.bundleName_.c_str());
         return RDB_ERROR;
     }
-    int32_t ret = CreateMatrixFile(meta, fileInfo);
+    int32_t ret = CreateMatrixFile(meta, fileInfo, autoSyncIntervalMs);
     if (ret != RDB_OK) {
         ZLOGE("CreateMatrixFile failed, ret = %{public}d bundleName:%{public}s",
             ret, param.bundleName_.c_str());
@@ -1463,11 +1464,13 @@ void RdbServiceImpl::GetCloudSchema(const StoreMetaData &metaData)
     });
 }
 
-int32_t RdbServiceImpl::CreateMatrixFile(const StoreMetaData &metaData, DistributedRdb::MatrixFileInfo &fileInfo)
+int32_t RdbServiceImpl::CreateMatrixFile(
+    const StoreMetaData &metaData, DistributedRdb::MatrixFileInfo &fileInfo, uint32_t autoSyncIntervalMs)
 {
     StoreInfo storeInfo = GetStoreInfoEx(metaData);
     CallingInfo callingInfo{ IPCSkeleton::GetCallingAppUid() };
-    auto event = std::make_unique<CloudEvent>(CloudEvent::CREATE_MATRIX_FILE, std::move(storeInfo), callingInfo);
+    auto event = std::make_unique<CloudEvent>(
+        CloudEvent::CREATE_MATRIX_FILE, std::move(storeInfo), callingInfo, autoSyncIntervalMs);
     EventCenter::GetInstance().PostEvent(move(event));
 
     std::string matrixFileName = DistributedData::MatrixFileInfo::GenerateMatrixFileName(metaData);

@@ -99,13 +99,14 @@ int32_t RdbServiceStub::OnAfterOpen(MessageParcel &data, MessageParcel &reply)
 int32_t RdbServiceStub::OnRegisterMatrix(MessageParcel& data, MessageParcel& reply)
 {
     RdbSyncerParam param;
-    if (!ITypesUtil::Unmarshal(data, param)) {
+    uint32_t autoSyncIntervalMs = 0;
+    if (!ITypesUtil::Unmarshal(data, param, autoSyncIntervalMs)) {
         ZLOGE("Unmarshal bundleName_:%{public}s storeName_:%{public}s", param.bundleName_.c_str(),
             Anonymous::Change(param.storeName_).c_str());
         return IPC_STUB_INVALID_DATA_ERR;
     }
     MatrixFileInfo fileInfo;
-    auto status = RegisterMatrix(param, fileInfo);
+    auto status = RegisterMatrix(param, fileInfo, autoSyncIntervalMs);
     if (!ITypesUtil::Marshal(reply, status, fileInfo.matrixFilePath, fileInfo.matrixTables, fileInfo.fullSyncOffset)) {
         ZLOGE("Marshal status:0x%{public}x", status);
         return IPC_STUB_WRITE_PARCEL_ERR;

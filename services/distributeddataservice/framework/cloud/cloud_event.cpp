@@ -21,9 +21,20 @@ CloudEvent::CloudEvent(int32_t evtId, StoreInfo storeInfo, CallingInfo callingIn
 {
 }
 
+CloudEvent::CloudEvent(int32_t evtId, StoreInfo storeInfo, CallingInfo callingInfo, uint32_t autoSyncIntervalMs)
+    : Event(evtId), eventId_(evtId), storeInfo_(std::move(storeInfo)), callingInfo_(std::move(callingInfo)),
+      autoSyncIntervalMs_(autoSyncIntervalMs)
+{
+}
+
 const StoreInfo &CloudEvent::GetStoreInfo() const
 {
     return storeInfo_;
+}
+
+uint32_t CloudEvent::GetAutoSyncIntervalMs() const
+{
+    return autoSyncIntervalMs_;
 }
 
 const CallingInfo &CloudEvent::GetCallingInfo() const
