@@ -231,8 +231,9 @@ HWTEST_F(SilentAccessResultSetTest, GetRowCount_WithNullBridge_ReturnsError, Tes
     std::shared_ptr<ResultSetBridge> emptyBridge;
     SilentAccessResultSet resultSet(emptyBridge);
     int count = -1;
+    std::vector<std::string> columnNames;
     EXPECT_NE(resultSet.GetRowCount(count), E_OK);
-    EXPECT_NE(resultSet.GetAllColumnNames(TEST_COLUMN_NAMES), E_OK);
+    EXPECT_NE(resultSet.GetAllColumnNames(columnNames), E_OK);
     EXPECT_FALSE(resultSet.OnGo(0, 1));
 }
 } // namespace OHOS::Test
