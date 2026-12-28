@@ -29,6 +29,7 @@
 #include "rdb_errno.h"
 #include "rdb_utils.h"
 #include "scheduler_manager.h"
+#include "silent_access_result_set.h"
 #include "string_wrapper.h"
 #include "utils/anonymous.h"
 #include "utils.h"
@@ -289,9 +290,9 @@ std::pair<int, std::shared_ptr<DataShareResultSet>> RdbDelegate::Query(const std
     AddCallingPidCount(callingPid);
     int64_t beginTime = GetSystemTime();
     auto bridge = RdbDataShareAdapter::RdbUtils::ToResultSetBridge(resultSet);
-    auto resultSetPtr = new (std::nothrow) DataShareResultSet(bridge);
+    auto resultSetPtr = new (std::nothrow) SilentAccessResultSet(bridge);
     if (resultSetPtr == nullptr) {
-        ZLOGE("new DataShareResultSet failed, pid: %{public}d", callingPid);
+        ZLOGE("new SilentAccessResultSet failed, pid: %{public}d", callingPid);
         resultSetCount--;
         RemoveCallingPidCount(callingPid);
         return std::make_pair(E_ERROR, nullptr);
