@@ -85,7 +85,7 @@ __attribute__((used)) DataShareServiceImpl::Factory DataShareServiceImpl::factor
 // decimal base
 static constexpr int DECIMAL_BASE = 10;
 static constexpr std::chrono::milliseconds SET_CRITICAL_WAIT_TIME(10000); // 10s
-static constexpr uint32_t XCOLLIE_TIMEOUT_SECONDS = 3;
+static constexpr uint32_t XCOLLIE_TIMEOUT_SECONDS = 5;
 // SQL keywords indicating cross-table operations (subquery/join/union) or DDL/DML.
 // \b word boundary keeps legal column names like update_time from false positives.
 // remindTimer is the internal scheduler scalar function registered by RdbDelegate, it is only

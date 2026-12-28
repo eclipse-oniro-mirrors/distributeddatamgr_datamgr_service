@@ -21,7 +21,7 @@
 
 namespace OHOS::DataShare {
 namespace {
-constexpr uint32_t XCOLLIE_TIMEOUT_SECONDS = 3;
+constexpr uint32_t XCOLLIE_TIMEOUT_SECONDS = 5;
 }
 
 int SilentAccessResultSet::GetRowCount(int &count)
