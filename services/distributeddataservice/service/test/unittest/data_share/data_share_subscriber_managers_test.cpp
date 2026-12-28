@@ -117,6 +117,42 @@ public:
     }
 };
 
+// IPCObjectStub::AddDeathRecipient always returns false, so subscriber managers can never
+// populate observerRefs_ with TestRemoteStub. This subclass makes death-recipient
+// registration succeed so the refcount branches are reachable, and counts calls for asserts.
+class TestRemoteStubSupportDeath : public TestRemoteStub {
+public:
+    TestRemoteStubSupportDeath() : TestRemoteStub() {}
+
+    ~TestRemoteStubSupportDeath() override = default;
+
+    bool AddDeathRecipient(const sptr<IRemoteObject::DeathRecipient> &recipient) override
+    {
+        addDeathCount_++;
+        return true;
+    }
+
+    bool RemoveDeathRecipient(const sptr<IRemoteObject::DeathRecipient> &recipient) override
+    {
+        removeDeathCount_++;
+        return true;
+    }
+
+    int GetAddDeathCount() const
+    {
+        return addDeathCount_;
+    }
+
+    int GetRemoveDeathCount() const
+    {
+        return removeDeathCount_;
+    }
+
+private:
+    int addDeathCount_ = 0;
+    int removeDeathCount_ = 0;
+};
+
 class DataShareSubscriberManagersTest : public testing::Test {
 public:
     static constexpr int64_t USER_TEST = 100;
@@ -1261,5 +1297,521 @@ HWTEST_F(DataShareSubscriberManagersTest, ProxyOnObserverDied_观察者对象死
     EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key2, userId), DataProxyErrorCode::URI_NOT_EXIST);
     ProxyDataSubscriberManager::GetInstance().Clear();
     ZLOGI("DataShareSubscriberManagersTest ProxyOnObserverDied_观察者对象死亡_删除其全部节点 end");
+}
+
+/**
+ * @tc.name: Add_同一观察者重复订阅已有键_节点数量不变
+ * @tc.desc: Re-subscribing an existing key with the same observer refreshes the node and
+ *           skips both death-notification register and unregister
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Add_同一观察者重复订阅已有键_节点数量不变, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Add_同一观察者重复订阅已有键_节点数量不变 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStubSupportDeath> remoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> observer = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2701, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2701, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 1);
+    EXPECT_EQ(remoteObj->GetAddDeathCount(), 1);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key, 0x2701), DataShare::E_OK);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Add_同一观察者重复订阅已有键_节点数量不变 end");
+}
+
+/**
+ * @tc.name: Add_替换观察者_注销旧注册并注册新观察者
+ * @tc.desc: Re-subscribing with a different observer unregisters the old death recipient
+ *           and registers the new one
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Add_替换观察者_注销旧注册并注册新观察者, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Add_替换观察者_注销旧注册并注册新观察者 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStubSupportDeath> oldRemoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(oldRemoteObj, nullptr);
+    sptr<TestRemoteStubSupportDeath> newRemoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(newRemoteObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> oldObserver = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(oldRemoteObj);
+    ASSERT_NE(oldObserver, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> newObserver = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(newRemoteObj);
+    ASSERT_NE(newObserver, nullptr);
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, oldObserver, 0x2801, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, newObserver, 0x2801, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 1);
+    EXPECT_EQ(oldRemoteObj->GetAddDeathCount(), 1);
+    EXPECT_EQ(oldRemoteObj->GetRemoveDeathCount(), 1);
+    EXPECT_EQ(newRemoteObj->GetAddDeathCount(), 1);
+    EXPECT_EQ(newRemoteObj->GetRemoveDeathCount(), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key, 0x2801), DataShare::E_OK);
+    EXPECT_EQ(newRemoteObj->GetRemoveDeathCount(), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Add_替换观察者_注销旧注册并注册新观察者 end");
+}
+
+/**
+ * @tc.name: Add_配额满后他人订阅已订键_返回错误且保留原条目
+ * @tc.desc: When the quota is full, subscribing a key already held by another first caller
+ *           fails without wiping the existing entry
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Add_配额满后他人订阅已订键_返回错误且保留原条目, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Add_配额满后他人订阅已订键_返回错误且保留原条目 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<PublishedDataObserverMockTest> observer = new (std::nothrow) PublishedDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey firstKey(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    for (uint64_t index = 0; index < MAX_SUBSCRIPTIONS_PER_CALLER; index++) {
+        PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID + index);
+        ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2901, USER_TEST),
+            DataShare::E_OK);
+    }
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Add(firstKey, observer, 0x2999, USER_TEST),
+        DataShare::E_ERROR);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(firstKey), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Add_配额满后他人订阅已订键_返回错误且保留原条目 end");
+}
+
+/**
+ * @tc.name: Add_空观察者_订阅成功且不注册死亡通知
+ * @tc.desc: Subscribing with a null observer still succeeds and deleting it later is safe
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Add_空观察者_订阅成功且不注册死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Add_空观察者_订阅成功且不注册死亡通知 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, nullptr, 0x2A01, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 1);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key, 0x2A01), DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 0);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Add_空观察者_订阅成功且不注册死亡通知 end");
+}
+
+/**
+ * @tc.name: Delete_退订至最后一项_注销死亡通知
+ * @tc.desc: Unsubscribing one of two subscriptions keeps the death recipient; unsubscribing
+ *           the last one removes it
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Delete_退订至最后一项_注销死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Delete_退订至最后一项_注销死亡通知 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStubSupportDeath> remoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> observer = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key1(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    PublishedDataKey key2(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID + 1);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key1, observer, 0x2B01, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key2, observer, 0x2B02, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(remoteObj->GetAddDeathCount(), 1);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key1, 0x2B01), DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key1), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key2), 1);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key2, 0x2B02), DataShare::E_OK);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Delete_退订至最后一项_注销死亡通知 end");
+}
+
+/**
+ * @tc.name: Delete_未注册死亡通知的观察者_退订成功
+ * @tc.desc: Unsubscribing an observer whose death-recipient registration failed is safe
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Delete_未注册死亡通知的观察者_退订成功, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Delete_未注册死亡通知的观察者_退订成功 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStub> remoteObj = new (std::nothrow) TestRemoteStub();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> observer = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2C01, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 1);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().Delete(key, 0x2C01), DataShare::E_OK);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 0);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Delete_未注册死亡通知的观察者_退订成功 end");
+}
+
+/**
+ * @tc.name: OnObserverDied_空指针_订阅条目不受影响
+ * @tc.desc: OnObserverDied with a null object returns directly and keeps subscriptions
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, OnObserverDied_空指针_订阅条目不受影响, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest OnObserverDied_空指针_订阅条目不受影响 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<PublishedDataObserverMockTest> observer = new (std::nothrow) PublishedDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2D01, USER_TEST),
+        DataShare::E_OK);
+    PublishedDataSubscriberManager::GetInstance().OnObserverDied(nullptr);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest OnObserverDied_空指针_订阅条目不受影响 end");
+}
+
+/**
+ * @tc.name: OnObserverDied_混合观察者_仅清理死亡对象条目
+ * @tc.desc: OnObserverDied removes only the nodes bound to the died object and keeps the
+ *           null-observer node and other observers' nodes
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, OnObserverDied_混合观察者_仅清理死亡对象条目, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest OnObserverDied_混合观察者_仅清理死亡对象条目 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStub> diedObj = new (std::nothrow) TestRemoteStub();
+    ASSERT_NE(diedObj, nullptr);
+    sptr<TestRemoteStubSupportDeath> otherObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(otherObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> diedObserver = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(diedObj);
+    ASSERT_NE(diedObserver, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> otherObserver = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(otherObj);
+    ASSERT_NE(otherObserver, nullptr);
+    PublishedDataKey keyNull(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    PublishedDataKey keyDied(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID + 1);
+    PublishedDataKey keyOther(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID + 2);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(keyNull, nullptr, 0x2E01, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(keyDied, diedObserver, 0x2E02, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(keyOther, otherObserver, 0x2E03, USER_TEST),
+        DataShare::E_OK);
+    PublishedDataSubscriberManager::GetInstance().OnObserverDied(diedObj);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(keyNull), 1);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(keyDied), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(keyOther), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest OnObserverDied_混合观察者_仅清理死亡对象条目 end");
+}
+
+/**
+ * @tc.name: Clear_存在活跃订阅_注销全部死亡通知
+ * @tc.desc: Clear removes the death recipients of all registered observers
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Clear_存在活跃订阅_注销全部死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Clear_存在活跃订阅_注销全部死亡通知 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStubSupportDeath> remoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<PublishedDataObserverWithObjectMock> observer = new (std::nothrow)
+        PublishedDataObserverWithObjectMock(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key, observer, 0x2F01, USER_TEST),
+        DataShare::E_OK);
+    EXPECT_EQ(remoteObj->GetAddDeathCount(), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 1);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key), 0);
+    ZLOGI("DataShareSubscriberManagersTest Clear_存在活跃订阅_注销全部死亡通知 end");
+}
+
+/**
+ * @tc.name: Delete_TokenId_首个订阅者卸载_清理其全部条目
+ * @tc.desc: Delete(tokenId) also matches nodes whose firstCallerTokenId equals the
+ *           uninstalled token, and keeps other callers' nodes
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, Delete_TokenId_首个订阅者卸载_清理其全部条目, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest Delete_TokenId_首个订阅者卸载_清理其全部条目 start");
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    sptr<PublishedDataObserverMockTest> observer = new (std::nothrow) PublishedDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    PublishedDataKey key1(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID);
+    PublishedDataKey key2(DATA_SHARE_SUBSCRIBE_TEST_URI, BUNDLE_NAME_TEST, TEST_SUB_ID + 1);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key1, observer, 0x3001, USER_TEST),
+        DataShare::E_OK);
+    ASSERT_EQ(PublishedDataSubscriberManager::GetInstance().Add(key2, observer, 0x3002, USER_TEST),
+        DataShare::E_OK);
+    PublishedDataSubscriberManager::GetInstance().Delete(0x3001);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key1), 0);
+    EXPECT_EQ(PublishedDataSubscriberManager::GetInstance().GetCount(key2), 1);
+    PublishedDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest Delete_TokenId_首个订阅者卸载_清理其全部条目 end");
+}
+
+/**
+ * @tc.name: ProxyAdd_配额满后订阅已有键_返回错误且保留原条目
+ * @tc.desc: When the quota is full, re-subscribing an already subscribed key fails without
+ *           wiping the existing entry
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyAdd_配额满后订阅已有键_返回错误且保留原条目, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyAdd_配额满后订阅已有键_返回错误且保留原条目 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    BundleInfo callerBundleInfo = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3101 };
+    sptr<ProxyDataObserverMockTest> observer = new (std::nothrow) ProxyDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    for (uint64_t index = 0; index < MAX_SUBSCRIPTIONS_PER_CALLER; index++) {
+        ProxyDataKey key("datashareproxy://com.acts.ohos.data.subscribermanagertest/p" + std::to_string(index),
+            BUNDLE_NAME_TEST);
+        ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, observer, callerBundleInfo),
+            DataProxyErrorCode::SUCCESS);
+    }
+    ProxyDataKey firstKey("datashareproxy://com.acts.ohos.data.subscribermanagertest/p0", BUNDLE_NAME_TEST);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Add(firstKey, observer, callerBundleInfo),
+        DataProxyErrorCode::INNER_ERROR);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(firstKey, userId), DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3101);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(firstKey, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyAdd_配额满后订阅已有键_返回错误且保留原条目 end");
+}
+
+/**
+ * @tc.name: ProxyAdd_空观察者_订阅成功且不注册死亡通知
+ * @tc.desc: Subscribing with a null observer still succeeds and deleting it later is safe
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyAdd_空观察者_订阅成功且不注册死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyAdd_空观察者_订阅成功且不注册死亡通知 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    uint32_t callerTokenId = IPCSkeleton::GetCallingTokenID();
+    BundleInfo callerBundleInfo = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, callerTokenId };
+    ProxyDataKey key("datashareproxy://com.acts.ohos.data.subscribermanagertest/nullobserver",
+        BUNDLE_NAME_TEST);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, nullptr, callerBundleInfo),
+        DataProxyErrorCode::SUCCESS);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId), DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyAdd_空观察者_订阅成功且不注册死亡通知 end");
+}
+
+/**
+ * @tc.name: ProxyDelete_退订至最后一项_注销死亡通知
+ * @tc.desc: Unsubscribing one of two subscriptions keeps the death recipient; unsubscribing
+ *           the last one removes it
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyDelete_退订至最后一项_注销死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyDelete_退订至最后一项_注销死亡通知 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    uint32_t callerTokenId = IPCSkeleton::GetCallingTokenID();
+    BundleInfo callerBundleInfo = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, callerTokenId };
+    sptr<TestRemoteStubSupportDeath> remoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<ProxyDataObserverMockTest> observer = new (std::nothrow) ProxyDataObserverMockTest(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    ProxyDataKey key1("datashareproxy://com.acts.ohos.data.subscribermanagertest/a", BUNDLE_NAME_TEST);
+    ProxyDataKey key2("datashareproxy://com.acts.ohos.data.subscribermanagertest/b", BUNDLE_NAME_TEST);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key1, observer, callerBundleInfo),
+        DataProxyErrorCode::SUCCESS);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key2, observer, callerBundleInfo),
+        DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(remoteObj->GetAddDeathCount(), 1);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key1, userId), DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 0);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key2, userId), DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 1);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key1, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyDelete_退订至最后一项_注销死亡通知 end");
+}
+
+/**
+ * @tc.name: ProxyDelete_TokenId_同键多调用方_仅清理目标调用方
+ * @tc.desc: Delete(tokenId) removes only the uninstalled caller's node and keeps other
+ *           callers' nodes in the same key
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyDelete_TokenId_同键多调用方_仅清理目标调用方, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyDelete_TokenId_同键多调用方_仅清理目标调用方 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    sptr<ProxyDataObserverMockTest> observer = new (std::nothrow) ProxyDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    BundleInfo callerBundleInfoA = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3201 };
+    BundleInfo callerBundleInfoB = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3202 };
+    ProxyDataKey key("datashareproxy://com.acts.ohos.data.subscribermanagertest/multi", BUNDLE_NAME_TEST);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, observer, callerBundleInfoA),
+        DataProxyErrorCode::SUCCESS);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, observer, callerBundleInfoB),
+        DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3201);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId), DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3202);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyDelete_TokenId_同键多调用方_仅清理目标调用方 end");
+}
+
+/**
+ * @tc.name: ProxyOnObserverDied_空指针_订阅条目不受影响
+ * @tc.desc: OnObserverDied with a null object returns directly and keeps subscriptions
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyOnObserverDied_空指针_订阅条目不受影响, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyOnObserverDied_空指针_订阅条目不受影响 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    BundleInfo callerBundleInfo = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3301 };
+    sptr<ProxyDataObserverMockTest> observer = new (std::nothrow) ProxyDataObserverMockTest();
+    ASSERT_NE(observer, nullptr);
+    ProxyDataKey key("datashareproxy://com.acts.ohos.data.subscribermanagertest/nulldeath", BUNDLE_NAME_TEST);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, observer, callerBundleInfo),
+        DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().OnObserverDied(nullptr);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId), DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3301);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyOnObserverDied_空指针_订阅条目不受影响 end");
+}
+
+/**
+ * @tc.name: ProxyOnObserverDied_混合观察者_仅清理死亡对象条目
+ * @tc.desc: OnObserverDied removes only the nodes bound to the died object and keeps the
+ *           null-observer node and other observers' nodes
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyOnObserverDied_混合观察者_仅清理死亡对象条目, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyOnObserverDied_混合观察者_仅清理死亡对象条目 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    sptr<TestRemoteStub> diedObj = new (std::nothrow) TestRemoteStub();
+    ASSERT_NE(diedObj, nullptr);
+    sptr<TestRemoteStubSupportDeath> otherObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(otherObj, nullptr);
+    sptr<ProxyDataObserverMockTest> diedObserver = new (std::nothrow) ProxyDataObserverMockTest(diedObj);
+    ASSERT_NE(diedObserver, nullptr);
+    sptr<ProxyDataObserverMockTest> otherObserver = new (std::nothrow) ProxyDataObserverMockTest(otherObj);
+    ASSERT_NE(otherObserver, nullptr);
+    BundleInfo callerBundleInfoA = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3401 };
+    BundleInfo callerBundleInfoB = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3402 };
+    BundleInfo callerBundleInfoC = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, 0x3403 };
+    ProxyDataKey keyNull("datashareproxy://com.acts.ohos.data.subscribermanagertest/n", BUNDLE_NAME_TEST);
+    ProxyDataKey keyDied("datashareproxy://com.acts.ohos.data.subscribermanagertest/d", BUNDLE_NAME_TEST);
+    ProxyDataKey keyOther("datashareproxy://com.acts.ohos.data.subscribermanagertest/o", BUNDLE_NAME_TEST);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(keyNull, nullptr, callerBundleInfoA),
+        DataProxyErrorCode::SUCCESS);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(keyDied, diedObserver, callerBundleInfoB),
+        DataProxyErrorCode::SUCCESS);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(keyOther, otherObserver, callerBundleInfoC),
+        DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().OnObserverDied(diedObj);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(keyDied, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(keyNull, userId),
+        DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(keyOther, userId),
+        DataProxyErrorCode::SUCCESS);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3401);
+    ProxyDataSubscriberManager::GetInstance().Delete(0x3403);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    ZLOGI("DataShareSubscriberManagersTest ProxyOnObserverDied_混合观察者_仅清理死亡对象条目 end");
+}
+
+/**
+ * @tc.name: ProxyClear_存在活跃订阅_注销全部死亡通知
+ * @tc.desc: Clear removes the death recipients of all registered observers
+ * @tc.type: FUNC
+ * @tc.require: OHPSIRT-2026-097139 branch coverage
+ * @tc.author: agent
+ */
+HWTEST_F(DataShareSubscriberManagersTest, ProxyClear_存在活跃订阅_注销全部死亡通知, TestSize.Level1)
+{
+    ZLOGI("DataShareSubscriberManagersTest ProxyClear_存在活跃订阅_注销全部死亡通知 start");
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    uint32_t callerTokenId = IPCSkeleton::GetCallingTokenID();
+    BundleInfo callerBundleInfo = { BUNDLE_NAME_TEST, "appIdentifier", USER_TEST, 0, callerTokenId };
+    sptr<TestRemoteStubSupportDeath> remoteObj = new (std::nothrow) TestRemoteStubSupportDeath();
+    ASSERT_NE(remoteObj, nullptr);
+    sptr<ProxyDataObserverMockTest> observer = new (std::nothrow) ProxyDataObserverMockTest(remoteObj);
+    ASSERT_NE(observer, nullptr);
+    ProxyDataKey key("datashareproxy://com.acts.ohos.data.subscribermanagertest/clear", BUNDLE_NAME_TEST);
+    ASSERT_EQ(ProxyDataSubscriberManager::GetInstance().Add(key, observer, callerBundleInfo),
+        DataProxyErrorCode::SUCCESS);
+    EXPECT_EQ(remoteObj->GetAddDeathCount(), 1);
+    ProxyDataSubscriberManager::GetInstance().Clear();
+    EXPECT_EQ(remoteObj->GetRemoveDeathCount(), 1);
+    int32_t userId = USER_TEST;
+    EXPECT_EQ(ProxyDataSubscriberManager::GetInstance().Delete(key, userId),
+        DataProxyErrorCode::URI_NOT_EXIST);
+    ZLOGI("DataShareSubscriberManagersTest ProxyClear_存在活跃订阅_注销全部死亡通知 end");
 }
 } // namespace OHOS::Test
