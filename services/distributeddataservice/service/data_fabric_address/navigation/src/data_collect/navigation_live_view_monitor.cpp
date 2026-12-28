@@ -18,6 +18,7 @@
 #include <cinttypes>
 #include <dlfcn.h>
 
+#include <new>
 #include <utility>
 
 #include "data_fabric_address_errors.h"
@@ -52,6 +53,7 @@ std::mutex g_dlopenMutex;
 void *g_geofenceHandle = nullptr;
 SubscribeLiveViewFunc g_subscribeLiveViewFunc = nullptr;
 UnsubscribeLiveViewFunc g_unsubscribeLiveViewFunc = nullptr;
+std::atomic<uint64_t> g_nextObserverId { 1 };
 
 int32_t LoadGeofenceLiveViewApi()
 {
@@ -80,84 +82,138 @@ int32_t LoadGeofenceLiveViewApi()
 }
 } // namespace
 
+LiveViewObserverImpl::LiveViewObserverImpl(uint64_t generation)
+    : generation_(generation), observerId_(g_nextObserverId.fetch_add(1))
+{
+}
+
 NavigationLiveViewMonitor &NavigationLiveViewMonitor::GetInstance()
 {
     static NavigationLiveViewMonitor instance;
     return instance;
 }
 
+int32_t NavigationLiveViewMonitor::CheckSubscribedOwner(
+    const NativePreferences::LocationPoint &homePoint,
+    const NativePreferences::LocationPoint &companyPoint,
+    const sptr<NativePreferences::IDataFabricAddressCallback>& callback, uint64_t generation,
+    bool &handled, uint64_t &oldOwnerGeneration)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    handled = false;
+    oldOwnerGeneration = 0;
+    if (!isSubscribed_.load() || ownerGeneration_ == 0) {
+        return NativePreferences::RUN_OK;
+    }
+    if (generation < ownerGeneration_) {
+        ZLOGW("Reject stale live view subscribe, generation:%{public}" PRIu64 ", owner:%{public}" PRIu64,
+            generation, ownerGeneration_);
+        handled = true;
+        return NativePreferences::INTERNAL_EXCEPTION;
+    }
+    if (generation == ownerGeneration_ && geofenceServiceAlive_.load()) {
+        if (callback != nullptr) {
+            homePoint_ = homePoint;
+            companyPoint_ = companyPoint;
+            callback_ = callback;
+            ZLOGI("Navigation live view monitor has been subscribed, refresh the subscriber.");
+        }
+        ZLOGI("Navigation live view monitor has been subscribed.");
+        handled = true;
+        return NativePreferences::RUN_OK;
+    }
+    if (generation == ownerGeneration_) {
+        ZLOGI("The geofence service is offline, resubscribe the live view below.");
+        return NativePreferences::RUN_OK;
+    }
+    oldOwnerGeneration = ownerGeneration_;
+    ZLOGI("Replace the live view owner with a newer generation.");
+    return NativePreferences::RUN_OK;
+}
+
 int32_t NavigationLiveViewMonitor::SubscribeNavigationLiveView(
     const NativePreferences::LocationPoint &homePoint,
     const NativePreferences::LocationPoint &companyPoint,
-    const sptr<NativePreferences::IDataFabricAddressCallback>& callback)
+    const sptr<NativePreferences::IDataFabricAddressCallback>& callback, uint64_t generation)
 {
-    ZLOGI("Enter");
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (isSubscribed_.load() && geofenceServiceAlive_.load()) {
-            // The cached callback may be a dead proxy, refresh the subscriber data on re-subscribe.
-            if (callback != nullptr) {
-                homePoint_ = homePoint;
-                companyPoint_ = companyPoint;
-                callback_ = callback;
-                ZLOGI("Navigation live view monitor has been subscribed, refresh the subscriber.");
-            }
-            ZLOGI("Navigation live view monitor has been subscribed.");
-            return NativePreferences::RUN_OK;
-        }
-        if (isSubscribed_.load() && !geofenceServiceAlive_.load()) {
-            ZLOGI("The geofence service is offline, resubscribe the live view below.");
-        }
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+    ZLOGI("Enter, generation:%{public}" PRIu64, generation);
+    if (generation == 0) {
+        ZLOGE("The input generation is invalid.");
+        RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_SUBSCRIBE, RES_FAILED, "ERROR_CODE", ADD_CALLBACK_FAILED);
+        return NativePreferences::INTERNAL_EXCEPTION;
+    }
+    bool handled = false;
+    uint64_t oldOwnerGeneration = 0;
+    int32_t status = CheckSubscribedOwner(homePoint, companyPoint, callback, generation, handled,
+        oldOwnerGeneration);
+    if (handled) {
+        return status;
     }
     if (callback == nullptr) {
         ZLOGE("The input callback is null.");
         RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_SUBSCRIBE, RES_FAILED, "ERROR_CODE", ADD_CALLBACK_FAILED);
         return NativePreferences::INTERNAL_EXCEPTION;
     }
-    // The geofence call may block, subscribe it without the monitor lock.
+    if (oldOwnerGeneration != 0) {
+        int32_t unsubscribeRet = UnsubscribeNavigationLiveViewInternal(oldOwnerGeneration);
+        if (unsubscribeRet != NativePreferences::RUN_OK) {
+            ZLOGE("Unsubscribe old live view owner before subscribe failed, ret:%{public}d", unsubscribeRet);
+            RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_SUBSCRIBE, RES_FAILED, "ERROR_CODE",
+                LIVE_VIEW_SUBSCRIBE_FAILED);
+            return NativePreferences::INTERNAL_EXCEPTION;
+        }
+    }
     int32_t errorCode = NativePreferences::RUN_OK;
-    int32_t ret = DoSubscribeNavigationLiveView(homePoint, companyPoint, callback, errorCode);
-    // The event is reported outside the monitor lock, the write may block.
+    int32_t ret = DoSubscribeNavigationLiveView(homePoint, companyPoint, callback, generation, errorCode);
     if (ret != NativePreferences::RUN_OK) {
         RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_SUBSCRIBE, RES_FAILED, "ERROR_CODE", errorCode);
         return ret;
     }
     RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_SUBSCRIBE, RES_SUCCESS);
-    ZLOGI("SubscribeNavigationLiveView exit.");
     return NativePreferences::RUN_OK;
 }
 
 int32_t NavigationLiveViewMonitor::DoSubscribeNavigationLiveView(
     const NativePreferences::LocationPoint &homePoint,
     const NativePreferences::LocationPoint &companyPoint,
-    const sptr<NativePreferences::IDataFabricAddressCallback>& callback, int32_t &errorCode)
+    const sptr<NativePreferences::IDataFabricAddressCallback>& callback, uint64_t generation,
+    int32_t &errorCode)
 {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (isSubscribed_.load() && ownerGeneration_ > generation) {
+            ZLOGW("Reject stale live view subscribe before geofence call, generation:%{public}" PRIu64
+                ", owner:%{public}" PRIu64, generation, ownerGeneration_);
+            return NativePreferences::INTERNAL_EXCEPTION;
+        }
+    }
     int32_t ret = LoadGeofenceLiveViewApi();
     if (ret != NativePreferences::RUN_OK) {
         ZLOGE("Load geofence live view api failed, ret:%{public}d", ret);
         errorCode = LIVE_VIEW_SUBSCRIBE_FAILED;
         return ret;
     }
-    sptr<LiveViewObserverImpl> observer = sptr<LiveViewObserverImpl>(new (std::nothrow) LiveViewObserverImpl());
+    sptr<LiveViewObserverImpl> observer = sptr<LiveViewObserverImpl>(new (std::nothrow) LiveViewObserverImpl(
+        generation));
     if (observer == nullptr) {
         ZLOGE("Create live view observer failed.");
         errorCode = LIVE_VIEW_SUBSCRIBE_FAILED;
         return NativePreferences::INTERNAL_EXCEPTION;
     }
-
     ret = g_subscribeLiveViewFunc(observer);
     if (ret != NativePreferences::RUN_OK) {
         ZLOGE("Subscribe live view failed, ret:%{public}d", ret);
         errorCode = LIVE_VIEW_SUBSCRIBE_FAILED;
         return NativePreferences::INTERNAL_EXCEPTION;
     }
-
-    // The state is installed only after the geofence subscription succeeds.
     std::lock_guard<std::mutex> lock(mutex_);
     homePoint_ = homePoint;
     companyPoint_ = companyPoint;
     observer_ = observer;
     callback_ = callback;
+    ownerGeneration_ = generation;
+    ownerObserverId_ = observer->GetObserverId();
     isSubscribed_.store(true);
     geofenceServiceAlive_.store(true);
     return NativePreferences::RUN_OK;
@@ -165,36 +221,55 @@ int32_t NavigationLiveViewMonitor::DoSubscribeNavigationLiveView(
 
 void NavigationLiveViewMonitor::UpdateReferenceLocation(
     const NativePreferences::LocationPoint &homePoint,
-    const NativePreferences::LocationPoint &companyPoint)
+    const NativePreferences::LocationPoint &companyPoint, uint64_t generation)
 {
-    ZLOGI("Enter");
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+    ZLOGI("Enter, generation:%{public}" PRIu64, generation);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (isSubscribed_.load() && ownerGeneration_ != 0 && ownerGeneration_ != generation) {
+        ZLOGW("Reject stale update, generation:%{public}" PRIu64 ", owner:%{public}" PRIu64,
+            generation, ownerGeneration_);
+        return;
+    }
     homePoint_ = homePoint;
     companyPoint_ = companyPoint;
 }
 
-int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView()
+int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView(uint64_t expectedGeneration)
 {
-    ZLOGI("Enter");
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+    return UnsubscribeNavigationLiveViewInternal(expectedGeneration);
+}
+
+int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveViewInternal(uint64_t expectedGeneration)
+{
+    ZLOGI("Enter, expectedGeneration:%{public}" PRIu64, expectedGeneration);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!isSubscribed_.load()) {
             ZLOGI("Navigation live view monitor has not been subscribed.");
             return NativePreferences::RUN_OK;
         }
+        if (ownerGeneration_ != 0 && expectedGeneration != ownerGeneration_) {
+            ZLOGW("Fence stale live view unsubscribe, expected:%{public}" PRIu64 ", owner:%{public}" PRIu64,
+                expectedGeneration, ownerGeneration_);
+            return NativePreferences::RUN_OK;
+        }
         if (observer_ == nullptr) {
             isSubscribed_.store(false);
-            ZLOGI("The observer_ is null, does't need to unsubscribed.");
+            ownerGeneration_ = 0;
+            ownerObserverId_ = 0;
+            ZLOGI("The observer_ is null, doesn't need to unsubscribe.");
             return NativePreferences::RUN_OK;
         }
         isUnsubscribing_.store(true);
     }
-    // The geofence call may block, unsubscribe it without the monitor lock. The reports arriving
-    // meanwhile are dropped by isUnsubscribing_ instead of being blocked by the lock.
-    int32_t ret = DoUnsubscribeNavigationLiveView();
+    int32_t ret = DoUnsubscribeNavigationLiveView(expectedGeneration);
     if (ret != NativePreferences::RUN_OK) {
-        isUnsubscribing_.store(false);
-        // The event is reported outside the monitor lock, the write may block.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            isUnsubscribing_.store(false);
+        }
         RADAR_REPORT(CLIENT_REQUEST, LIVE_VIEW_UNSUBSCRIBE, RES_FAILED, "ERROR_CODE",
             LIVE_VIEW_UNSUBSCRIBE_FAILED);
         return ret;
@@ -204,35 +279,53 @@ int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView()
     return NativePreferences::RUN_OK;
 }
 
-int32_t NavigationLiveViewMonitor::DoUnsubscribeNavigationLiveView()
+int32_t NavigationLiveViewMonitor::DoUnsubscribeNavigationLiveView(uint64_t expectedGeneration)
 {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ownerGeneration_ != 0 && ownerGeneration_ != expectedGeneration) {
+            isUnsubscribing_.store(false);
+            ZLOGW("Fence stale live view unsubscribe before geofence call, expected:%{public}" PRIu64
+                ", owner:%{public}" PRIu64, expectedGeneration, ownerGeneration_);
+            return NativePreferences::RUN_OK;
+        }
+    }
     int32_t ret = g_unsubscribeLiveViewFunc();
     if (ret != NativePreferences::RUN_OK) {
         ZLOGE("Unsubscribe live view failed, ret:%{public}d", ret);
         return ret;
     }
-
     std::lock_guard<std::mutex> lock(mutex_);
     homePoint_ = { DEFAULT_INVALID_LAT_VALUE, DEFAULT_INVALID_LNG_VALUE };
     companyPoint_ = { DEFAULT_INVALID_LAT_VALUE, DEFAULT_INVALID_LNG_VALUE };
     observer_ = nullptr;
     callback_ = nullptr;
+    ownerGeneration_ = 0;
+    ownerObserverId_ = 0;
     isSubscribed_.store(false);
     isUnsubscribing_.store(false);
-    // The alive flag is only maintained while the monitor is subscribed, a fresh subscription
-    // installs it again after the geofence call succeeds.
-    geofenceServiceAlive_.store(false);
     return NativePreferences::RUN_OK;
 }
 
-void NavigationLiveViewMonitor::ReportNavigationData(NativePreferences::StatusCode code, const std::string &result)
+void NavigationLiveViewMonitor::ReportNavigationData(NativePreferences::StatusCode code,
+    const std::string &result, uint64_t generation, uint64_t observerId)
 {
-    ZLOGI("Enter, report code:%{public}d", static_cast<int32_t>(code));
+    ZLOGI("Enter, report code:%{public}d, generation:%{public}" PRIu64,
+        static_cast<int32_t>(code), generation);
     sptr<NativePreferences::IDataFabricAddressCallback> callback = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!isSubscribed_.load() || isUnsubscribing_.load() || callback_ == nullptr) {
             ZLOGE("Navigation manager has not been subscribed or the callback_ is null.");
+            return;
+        }
+        if (ownerGeneration_ != generation) {
+            ZLOGW("Drop report of stale generation:%{public}" PRIu64 ", owner:%{public}" PRIu64,
+                generation, ownerGeneration_);
+            return;
+        }
+        if (observerId == 0 || ownerObserverId_ != observerId) {
+            ZLOGW("Drop report of stale observer, generation:%{public}" PRIu64, generation);
             return;
         }
         callback = callback_;
@@ -376,11 +469,13 @@ void LiveViewObserverImpl::HandleLiveViewEnd(const LiveViewEvent &event)
 
     std::string result;
     if (!ConstructReportResult(startTimestamp, event.bundleName, recordKey, waypoints, result)) {
-        NavigationLiveViewMonitor::GetInstance().ReportNavigationData(NativePreferences::StatusCode::FAILURE, "");
+        NavigationLiveViewMonitor::GetInstance().ReportNavigationData(
+            NativePreferences::StatusCode::FAILURE, "", generation_, observerId_);
         RADAR_REPORT(NOTIFICATION_EVENT, NAVIGATION_DATA_REPORT, RES_FAILED, "ERROR_CODE",
             REPORT_NAVIGATION_DATA_FAILED);
     } else {
-        NavigationLiveViewMonitor::GetInstance().ReportNavigationData(NativePreferences::StatusCode::SUCCESS, result);
+        NavigationLiveViewMonitor::GetInstance().ReportNavigationData(
+            NativePreferences::StatusCode::SUCCESS, result, generation_, observerId_);
         RADAR_REPORT(NOTIFICATION_EVENT, NAVIGATION_DATA_REPORT, RES_SUCCESS);
     }
     ZLOGI("HandleLiveViewEnd exit.");

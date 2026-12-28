@@ -27,9 +27,13 @@ int32_t g_subscribeResult = 0;
 int32_t g_unsubscribeResult = 0;
 int32_t g_unsubscribeManagerCount = 0;
 std::vector<int32_t> g_subscribeActions;
+std::vector<uint64_t> g_subscribeGenerations;
+std::vector<uint64_t> g_unsubscribeGenerations;
 std::function<void()> g_subscribeActionHook;
+std::function<void()> g_unsubscribeHook;
 bool g_locatorHadSubscription = false;
 int32_t g_locatorRemovedCount = 0;
+bool g_geofenceServiceAlive = true;
 } // namespace
 
 namespace OHOS {
@@ -44,19 +48,30 @@ NavigationManager &NavigationManager::GetInstance()
 
 int32_t NavigationManager::SubscribeNavigationManager(const ActionType& actionType,
     const LocationPoint &homePoint, const LocationPoint &companyPoint,
-    const sptr<IDataFabricAddressCallback> &callback)
+    const sptr<IDataFabricAddressCallback> &callback, uint64_t generation)
 {
+    g_subscribeActions.push_back(static_cast<int32_t>(actionType));
+    g_subscribeGenerations.push_back(generation);
     if (g_subscribeActionHook != nullptr) {
         g_subscribeActionHook();
     }
-    g_subscribeActions.push_back(static_cast<int32_t>(actionType));
     return g_subscribeResult;
 }
 
-int32_t NavigationManager::UnsubscribeNavigationManager()
+int32_t NavigationManager::UnsubscribeNavigationManager(uint64_t expectedGeneration)
 {
     g_unsubscribeManagerCount++;
+    g_unsubscribeGenerations.push_back(expectedGeneration);
+    if (g_unsubscribeHook != nullptr) {
+        g_unsubscribeHook();
+    }
     return g_unsubscribeResult;
+}
+
+void NavigationManager::SetDesiredSubscription(bool desiredActive, uint64_t generation)
+{
+    (void)desiredActive;
+    (void)generation;
 }
 
 bool NavigationManager::OnGeofenceRemoved()
@@ -72,7 +87,12 @@ NavigationLiveViewMonitor &NavigationLiveViewMonitor::GetInstance()
 
 void NavigationLiveViewMonitor::SetGeofenceServiceAlive(bool alive)
 {
-    (void)alive;
+    g_geofenceServiceAlive = alive;
+}
+
+bool NavigationLiveViewMonitor::IsGeofenceServiceAlive()
+{
+    return g_geofenceServiceAlive;
 }
 
 bool NavigationManager::OnLocatorRemoved()
@@ -90,9 +110,13 @@ void ResetNavigationManagerMock()
     g_unsubscribeResult = 0;
     g_unsubscribeManagerCount = 0;
     g_subscribeActions.clear();
+    g_subscribeGenerations.clear();
+    g_unsubscribeGenerations.clear();
     g_subscribeActionHook = nullptr;
+    g_unsubscribeHook = nullptr;
     g_locatorHadSubscription = false;
     g_locatorRemovedCount = 0;
+    g_geofenceServiceAlive = true;
 }
 
 void SetSubscribeNavigationManagerResult(int32_t result)
@@ -110,6 +134,11 @@ void SetUnsubscribeNavigationManagerResult(int32_t result)
     g_unsubscribeResult = result;
 }
 
+void SetUnsubscribeNavigationManagerHook(std::function<void()> hook)
+{
+    g_unsubscribeHook = std::move(hook);
+}
+
 int32_t GetSubscribeActionCount()
 {
     return static_cast<int32_t>(g_subscribeActions.size());
@@ -121,6 +150,22 @@ int32_t GetLastSubscribeAction()
         return -1;
     }
     return g_subscribeActions.back();
+}
+
+uint64_t GetLastSubscribeGeneration()
+{
+    if (g_subscribeGenerations.empty()) {
+        return 0;
+    }
+    return g_subscribeGenerations.back();
+}
+
+uint64_t GetLastUnsubscribeGeneration()
+{
+    if (g_unsubscribeGenerations.empty()) {
+        return 0;
+    }
+    return g_unsubscribeGenerations.back();
 }
 
 int32_t GetUnsubscribeManagerCallCount()
@@ -136,6 +181,11 @@ void SetLocatorHadSubscription(bool hadSubscription)
 int32_t GetLocatorRemovedCount()
 {
     return g_locatorRemovedCount;
+}
+
+void SetGeofenceServiceAlive(bool alive)
+{
+    g_geofenceServiceAlive = alive;
 }
 } // End of namespace DataFabricAddressTest
 } // End of namespace OHOS

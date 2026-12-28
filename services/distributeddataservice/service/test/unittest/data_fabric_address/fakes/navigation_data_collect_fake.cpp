@@ -60,9 +60,10 @@ NavigationLiveViewMonitor &NavigationLiveViewMonitor::GetInstance()
 }
 
 int32_t NavigationLiveViewMonitor::SubscribeNavigationLiveView(const LocationPoint &homePoint,
-    const LocationPoint &companyPoint, const sptr<IDataFabricAddressCallback> &callback)
+    const LocationPoint &companyPoint, const sptr<IDataFabricAddressCallback> &callback, uint64_t generation)
 {
     (void)callback;
+    (void)generation;
     InvokeDataCollectHook();
     g_liveViewSubscribeCount++;
     if (g_liveViewSubscribeResult == RUN_OK) {
@@ -74,16 +75,18 @@ int32_t NavigationLiveViewMonitor::SubscribeNavigationLiveView(const LocationPoi
 }
 
 void NavigationLiveViewMonitor::UpdateReferenceLocation(const LocationPoint &homePoint,
-    const LocationPoint &companyPoint)
+    const LocationPoint &companyPoint, uint64_t generation)
 {
+    (void)generation;
     InvokeDataCollectHook();
     g_homePoint = homePoint;
     g_companyPoint = companyPoint;
     g_hasReferenceLocation = true;
 }
 
-int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView()
+int32_t NavigationLiveViewMonitor::UnsubscribeNavigationLiveView(uint64_t expectedGeneration)
 {
+    (void)expectedGeneration;
     InvokeDataCollectHook();
     g_liveViewUnsubscribeCount++;
     return g_liveViewUnsubscribeResult;

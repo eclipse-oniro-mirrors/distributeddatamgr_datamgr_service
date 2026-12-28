@@ -30,8 +30,11 @@ void SetSubscribeNavigationManagerResult(int32_t result);
 // the state of the caller while the navigation manager is being called.
 void SetSubscribeNavigationManagerHook(std::function<void()> hook);
 void SetUnsubscribeNavigationManagerResult(int32_t result);
+void SetUnsubscribeNavigationManagerHook(std::function<void()> hook);
 int32_t GetSubscribeActionCount();
 int32_t GetLastSubscribeAction();
+uint64_t GetLastSubscribeGeneration();
+uint64_t GetLastUnsubscribeGeneration();
 int32_t GetUnsubscribeManagerCallCount();
 void SetLocatorHadSubscription(bool hadSubscription);
 int32_t GetLocatorRemovedCount();
