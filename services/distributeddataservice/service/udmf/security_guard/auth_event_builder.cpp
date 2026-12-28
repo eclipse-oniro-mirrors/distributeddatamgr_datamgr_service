@@ -24,7 +24,7 @@ using Json = DistributedData::Serializable::json;
 bool IsLosslessString(const std::string &value)
 {
     auto encoded = Json(value).dump(-1, ' ', false, DistributedData::Serializable::error_handler_t::replace);
-    auto decoded = Json::parse(encoded, nullptr, false);
+    auto decoded = DistributedData::Serializable::ToJson(encoded);
     return decoded.is_string() && decoded.get_ref<const std::string &>() == value;
 }
 

@@ -20,11 +20,8 @@
 #include <algorithm>
 #include <cerrno>
 
-#include <parameter.h>
-
 #include "accesstoken_kit.h"
 #include "account/account_delegate.h"
-#include "audit_loader.h"
 #include "bootstrap.h"
 #include "bundle_info.h"
 #include "bundlemgr/bundle_mgr_proxy.h"
@@ -60,6 +57,11 @@
 #include "uri_permission_manager.h"
 #include "utils/anonymous.h"
 
+#ifdef UDMF_AUDIT_ENABLED
+#include <parameter.h>
+#include "audit/audit_helper.h"
+#endif
+
 #ifdef UDMF_SECURITY_GUARD_ENABLED
 #include "security_guard/drag_auth_coordinator.h"
 #include "security_guard/drag_auth_event_encoder.h"
@@ -86,10 +88,12 @@ constexpr const char *DEVICE_PHONE_TAG = "phone";
 constexpr const char *DEVICE_DEFAULT_TAG = "default";
 constexpr const char *HAP_LIST[] = { "com.ohos.pasteboarddialog" };
 constexpr uint32_t FOUNDATION_UID = 5523;
+static constexpr size_t MAX_UDMF_TYPES_COUNT = 1000;
+
+#ifdef UDMF_AUDIT_ENABLED
 constexpr int32_t UID_TRANSFORM_DIVISOR = 200000;
 constexpr const char *IS_ENTERPRISE_DEVICE = "const.edm.is_enterprise_device";
 constexpr const char *ENTERPRISE_DEVICE_TRUE = "true";
-static constexpr size_t MAX_UDMF_TYPES_COUNT = 1000;
 
 bool IsEnterpriseDevice()
 {
@@ -97,6 +101,7 @@ bool IsEnterpriseDevice()
     GetParameter(IS_ENTERPRISE_DEVICE, "", isEnterpriseDeviceValue, PARAM_VALUE_LEN_MAX);
     return std::string(isEnterpriseDeviceValue) == ENTERPRISE_DEVICE_TRUE;
 }
+#endif
 
 static int32_t FindVirtualRecordIndex(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
     bool &hasVirtualEntry, uint32_t &recordIndex)
@@ -380,7 +385,6 @@ int32_t UdmfServiceImpl::SaveData(CustomOption &option, UnifiedData &unifiedData
 int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedData)
 {
     ZLOGD("start");
-    int32_t res = E_OK;
     UdmfBehaviourMsg msg;
     std::string types;
     auto find = UD_INTENTION_MAP.find(query.intention);
@@ -395,7 +399,7 @@ int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedD
     }
     msg.appId = bundleName;
 
-    res = LoadData(query, unifiedData);
+    int32_t res = LoadData(query, unifiedData);
     if (res != E_OK) {
         unifiedData = UnifiedData();
     }
@@ -414,10 +418,14 @@ int32_t UdmfServiceImpl::GetData(const QueryOption &query, UnifiedData &unifiedD
     Reporter::GetInstance()->GetBehaviourReporter()->UDMFReport(msg);
     if (res != E_OK) {
         ZLOGE("GetData failed, res:%{public}d, key:%{public}s", res, query.key.c_str());
-    } else if (IsEnterpriseDevice()) {
-        int32_t userId = IPCSkeleton::GetCallingAppUid() / UID_TRANSFORM_DIVISOR;
-        AuditLoader::GetInstance().ReportDragAuditEvent(unifiedData, userId, query.tokenId, executors_);
+        return res;
     }
+#ifdef UDMF_AUDIT_ENABLED
+    if (IsEnterpriseDevice()) {
+        int32_t userId = IPCSkeleton::GetCallingAppUid() / UID_TRANSFORM_DIVISOR;
+        AuditHelper::ReportDragAuditEvent(unifiedData, userId, query.tokenId, executors_);
+    }
+#endif
     return res;
 }
 

@@ -15,37 +15,23 @@
 #ifndef DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_AUDIT_HELPER_H
 #define DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_AUDIT_HELPER_H
 
-#include <map>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
-#include "i_audit_helper.h"
-#include "unified_record.h"
+#include "executor_pool.h"
+#include "unified_data.h"
 
 namespace OHOS {
 namespace UDMF {
 
-class AuditHelper : public IAuditHelper {
+class AuditHelper {
 public:
-    void ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
-        const std::shared_ptr<ExecutorPool> &executors) override;
-
-private:
-    static size_t GetUtf8PrefixLength(const std::string &value, size_t maxBytes);
-    static size_t EstimateStringSize(const std::string &str);
-    static size_t EstimateJsonSize(const nlohmann::json &json);
-    static void TruncateJsonValue(nlohmann::json &json);
-    static void TruncateWantJson(nlohmann::json &wantJson);
-    static nlohmann::json ConvertValueToJson(const ValueType &value);
-    static nlohmann::json ConvertValueToJson(const ValueType &value, size_t maxValueSize);
-    static nlohmann::json ConvertWantToJson(std::shared_ptr<OHOS::AAFwk::Want> want);
-    static nlohmann::json ConvertObjectToJson(std::shared_ptr<Object> object);
-    static nlohmann::json ConvertEntriesToJson(const std::map<std::string, ValueType> &entries);
-    static nlohmann::json ConvertRecordToJson(std::shared_ptr<UnifiedRecord> record);
-    static int32_t PublishAuditEvent(const std::string &auditData);
+    static void ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
+        const std::shared_ptr<ExecutorPool> &executors);
+    static std::string BuildAuditData(const std::vector<std::shared_ptr<UnifiedRecord>> &records,
+        uint32_t sourceTokenId, uint32_t targetTokenId, int32_t userId);
 };
 
 } // namespace UDMF

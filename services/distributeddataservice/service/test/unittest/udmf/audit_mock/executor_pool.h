@@ -12,25 +12,30 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_I_AUDIT_HELPER_H
-#define DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_I_AUDIT_HELPER_H
 
-#include <cstdint>
-#include <memory>
+#ifndef UDMF_TEST_EXECUTOR_POOL_H
+#define UDMF_TEST_EXECUTOR_POOL_H
 
-#include "executor_pool.h"
-#include "unified_data.h"
+#include <functional>
+#include <utility>
 
-namespace OHOS {
-namespace UDMF {
-
-class IAuditHelper {
+namespace OHOS::UDMF {
+class ExecutorPool {
 public:
-    virtual ~IAuditHelper() = default;
-    virtual void ReportDragAuditEvent(const UnifiedData &unifiedData, int32_t userId, uint32_t tokenId,
-        const std::shared_ptr<ExecutorPool> &executors) = 0;
-};
+    static constexpr int INVALID_TASK_ID = 0;
+    bool reject = false;
+    int attempts = 0;
+    std::function<void()> pending;
 
-} // namespace UDMF
-} // namespace OHOS
-#endif // DISTRIBUTEDDATAMGR_SERVICE_UDMF_AUDIT_I_AUDIT_HELPER_H
+    int Execute(std::function<void()> task)
+    {
+        ++attempts;
+        if (reject) {
+            return INVALID_TASK_ID;
+        }
+        pending = std::move(task);
+        return attempts;
+    }
+};
+} // namespace OHOS::UDMF
+#endif // UDMF_TEST_EXECUTOR_POOL_H
