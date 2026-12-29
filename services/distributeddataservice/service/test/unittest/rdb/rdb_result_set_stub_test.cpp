@@ -162,7 +162,7 @@ HWTEST_F(RdbResultSetStubTest, RdbResultSetStub, TestSize.Level1)
 HWTEST_F(RdbResultSetStubTest, Reserve_OpenResultSetsReachLimit_ReturnEmptyToken, TestSize.Level1)
 {
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 0; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto slot = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(slot));
         slots.push_back(std::move(slot));
@@ -188,7 +188,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ReservedSlotReleased_AcquireSucceeds, Tes
     ASSERT_TRUE(static_cast<bool>(slot));
     std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result, std::move(slot));
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 1; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto held = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(held));
         slots.push_back(std::move(held));
@@ -219,7 +219,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ReservedSlotReleased_AcquireSucceeds, Tes
         refill.push_back(std::move(held));
         ++acquired;
     }
-    EXPECT_EQ(acquired, RdbResultSetSlot::MAX_OPEN_RESULT_SETS);
+    EXPECT_EQ(acquired, MAX_OPEN_RESULT_SETS);
     refill.clear();
 }
 
@@ -236,7 +236,7 @@ HWTEST_F(RdbResultSetStubTest, Destructor_ReservedSlotNotClosed_SlotReleased, Te
     std::shared_ptr<DistributedData::Cursor> dbResultSet;
     auto result = std::make_shared<RdbResultSetImpl>(dbResultSet);
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 1; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto held = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(held));
         slots.push_back(std::move(held));
@@ -270,7 +270,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_UnreservedSlot_NotCounted, TestSize.Level
     auto result = std::make_shared<RdbResultSetImpl>(dbResultSet);
     std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result);
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 0; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto held = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(held));
         slots.push_back(std::move(held));
@@ -473,7 +473,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_CloseFails_SlotRetainedUntilStubDestroyed
         EXPECT_EQ(status, NativeRdb::E_ERROR);
 
         std::vector<RdbResultSetSlot> slots;
-        for (int32_t i = 1; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+        for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
             auto held = RdbResultSetSlot::Reserve();
             ASSERT_TRUE(static_cast<bool>(held));
             slots.push_back(std::move(held));
@@ -497,7 +497,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ConcurrentCloseSameStub_SlotReleasedOnce,
     std::shared_ptr<DistributedData::Cursor> dbResultSet;
     auto result = std::make_shared<RdbResultSetImpl>(dbResultSet);
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 1; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto held = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(held));
         slots.push_back(std::move(held));
@@ -557,7 +557,7 @@ HWTEST_F(RdbResultSetStubTest, MoveAssignment_ReleasesOldAndTakesNew_SlotAccount
     EXPECT_TRUE(static_cast<bool>(held));
 
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 1; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto extra = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(extra));
         slots.push_back(std::move(extra));
@@ -585,7 +585,7 @@ HWTEST_F(RdbResultSetStubTest, MoveAssignment_ReleasesOldAndTakesNew_SlotAccount
 HWTEST_F(RdbResultSetStubTest, Reserve_ConcurrentUnderFullLimit_ExactlyRemainingSucceed, TestSize.Level1)
 {
     constexpr int32_t threadCount = 8;
-    constexpr int32_t heldBefore = RdbResultSetSlot::MAX_OPEN_RESULT_SETS - (threadCount - 1);
+    constexpr int32_t heldBefore = MAX_OPEN_RESULT_SETS - (threadCount - 1);
     std::vector<RdbResultSetSlot> heldSlots;
     for (int32_t i = 0; i < heldBefore; ++i) {
         auto slot = RdbResultSetSlot::Reserve();
@@ -662,7 +662,7 @@ HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentHammer_SlotsFullyAc
         slots.push_back(std::move(held));
         ++acquired;
     }
-    EXPECT_EQ(acquired, RdbResultSetSlot::MAX_OPEN_RESULT_SETS);
+    EXPECT_EQ(acquired, MAX_OPEN_RESULT_SETS);
     slots.clear();
 }
 } // namespace DistributedRDBTest

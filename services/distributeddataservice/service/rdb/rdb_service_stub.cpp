@@ -49,10 +49,9 @@ int32_t ReplyResultSet(MessageParcel &reply, int32_t status, const RdbSyncerPara
 int32_t RejectResultSet(MessageParcel &reply, const RdbSyncerParam &param, const std::string &scene)
 {
     ZLOGW("Open result sets reached limit:%{public}d, scene:%{public}s, bundleName:%{public}s, storeName:%{public}s",
-        RdbResultSetSlot::MAX_OPEN_RESULT_SETS, scene.c_str(), param.bundleName_.c_str(),
-        Anonymous::Change(param.storeName_).c_str());
+        MAX_OPEN_RESULT_SETS, scene.c_str(), param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
     RdbHiViewAdapter::GetInstance().ReportRdbFault({ REMOTE_QUERY, REMOTE_QUERY_RESULT_SET_LIMIT, param.bundleName_,
-        scene + " rejected, open result sets limit " + std::to_string(RdbResultSetSlot::MAX_OPEN_RESULT_SETS) });
+        scene + " rejected, open result sets limit " + std::to_string(MAX_OPEN_RESULT_SETS) });
     return ReplyResultSet(reply, RDB_ERROR, param, nullptr);
 }
 } // namespace

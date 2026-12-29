@@ -269,7 +269,7 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_OpenResultSetsExhausted_Repli
     WriteRemoteQueryRequest(request);
 
     std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 0; i < RdbResultSetSlot::MAX_OPEN_RESULT_SETS; ++i) {
+    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
         auto slot = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(slot));
         slots.push_back(std::move(slot));
@@ -347,7 +347,7 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_QuerySucceeds_SlotReleasedWit
         slots.push_back(std::move(held));
         ++acquired;
     }
-    EXPECT_EQ(acquired, RdbResultSetSlot::MAX_OPEN_RESULT_SETS);
+    EXPECT_EQ(acquired, MAX_OPEN_RESULT_SETS);
     slots.clear();
 }
 } // namespace RdbServiceStubTest
