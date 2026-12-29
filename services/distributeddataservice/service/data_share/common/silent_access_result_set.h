@@ -22,8 +22,9 @@ namespace OHOS::DataShare {
 // Result set created only by the silent-access query path in the distributeddata service.
 // The four entries below are exactly what ISharedResultSetStub dispatches for codes
 // FUNC_GET_ROW_COUNT / FUNC_GET_ALL_COLUMN_NAMES / FUNC_ON_GO / FUNC_CLOSE, so every
-// request from the consumer is guarded by an XCollie watchdog timer. Provider-app
-// processes keep using the plain DataShareResultSet and are unaffected.
+// request from the consumer is guarded by an XCollie watchdog timer. All other virtuals
+// keep the DataShareResultSet / DataShareAbsResultSet implementations (exported from
+// libdatashare_common), so this class behaves exactly like its base.
 class SilentAccessResultSet final : public DataShareResultSet {
 public:
     using DataShareResultSet::DataShareResultSet;
@@ -32,68 +33,6 @@ public:
     int GetAllColumnNames(std::vector<std::string> &columnNames) override;
     bool OnGo(int startRowIndex, int targetRowIndex, int *cachedIndex = nullptr) override;
     int Close() override;
-
-    // The cursor APIs below are never dispatched on the service side: ISharedResultSetStub
-    // only serves ISharedResultInterfaceCode 0-3 and consumers navigate their local block
-    // copy. They are overridden as unreachable stubs so this class's vtable/CFI jump table
-    // stays free of DataShareAbsResultSet symbols, which libdatashare_common does not
-    // export (see libdatashare_common.map); referencing them here fails the final link.
-    int GetColumnCount(int &count) override
-    {
-        return E_ERROR;
-    }
-    int GetColumnIndex(const std::string &columnName, int &columnIndex) override
-    {
-        return E_ERROR;
-    }
-    int GetColumnName(int columnIndex, std::string &columnName) override
-    {
-        return E_ERROR;
-    }
-    int GetRowIndex(int &position) const override
-    {
-        return E_ERROR;
-    }
-    int GoTo(int offset) override
-    {
-        return E_ERROR;
-    }
-    int GoToFirstRow() override
-    {
-        return E_ERROR;
-    }
-    int GoToLastRow() override
-    {
-        return E_ERROR;
-    }
-    int GoToNextRow() override
-    {
-        return E_ERROR;
-    }
-    int GoToPreviousRow() override
-    {
-        return E_ERROR;
-    }
-    int IsEnded(bool &result) override
-    {
-        return E_ERROR;
-    }
-    int IsStarted(bool &result) const override
-    {
-        return E_ERROR;
-    }
-    int IsAtFirstRow(bool &result) const override
-    {
-        return E_ERROR;
-    }
-    int IsAtLastRow(bool &result) override
-    {
-        return E_ERROR;
-    }
-    bool IsClosed() const override
-    {
-        return false;
-    }
 };
 } // namespace OHOS::DataShare
 #endif // DATASHARESERVICE_SILENT_ACCESS_RESULT_SET_H

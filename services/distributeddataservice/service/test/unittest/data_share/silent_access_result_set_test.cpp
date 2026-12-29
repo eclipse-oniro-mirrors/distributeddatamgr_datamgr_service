@@ -140,35 +140,51 @@ HWTEST_F(SilentAccessResultSetTest, Close_WithBridge_ReleasesBridge, TestSize.Le
 }
 
 /**
- * @tc.name: CursorApis_OnServiceSideResultSet_ReturnUnsupported
- * @tc.desc: cursor APIs overridden only to cut hidden vtable references are never
- *           dispatched by ISharedResultSetStub (codes 0-3 only); assert they fail fast
- *           instead of reaching DataShareAbsResultSet implementations
+ * @tc.name: CursorApis_OnServiceSideResultSet_KeepBaseBehavior
+ * @tc.desc: cursor APIs are not overridden by SilentAccessResultSet; they must keep the
+ *           DataShareAbsResultSet implementations so the object stays behaviorally
+ *           equivalent to a plain DataShareResultSet
  * @tc.type: FUNC
  * @tc.require:
  * @tc.author: agent
  */
-HWTEST_F(SilentAccessResultSetTest, CursorApis_OnServiceSideResultSet_ReturnUnsupported, TestSize.Level1)
+HWTEST_F(SilentAccessResultSetTest, CursorApis_OnServiceSideResultSet_KeepBaseBehavior, TestSize.Level1)
 {
     std::shared_ptr<ResultSetBridge> bridge = std::make_shared<FakeResultSetBridge>();
     SilentAccessResultSet resultSet(bridge);
-    int number = 0;
+    int count = -1;
     std::string name;
-    bool flag = false;
-    EXPECT_EQ(resultSet.GetColumnCount(number), E_ERROR);
-    EXPECT_EQ(resultSet.GetColumnIndex("value", number), E_ERROR);
-    EXPECT_EQ(resultSet.GetColumnName(0, name), E_ERROR);
-    EXPECT_EQ(resultSet.GetRowIndex(number), E_ERROR);
-    EXPECT_EQ(resultSet.GoTo(1), E_ERROR);
-    EXPECT_EQ(resultSet.GoToFirstRow(), E_ERROR);
-    EXPECT_EQ(resultSet.GoToLastRow(), E_ERROR);
-    EXPECT_EQ(resultSet.GoToNextRow(), E_ERROR);
-    EXPECT_EQ(resultSet.GoToPreviousRow(), E_ERROR);
-    EXPECT_EQ(resultSet.IsEnded(flag), E_ERROR);
-    EXPECT_EQ(resultSet.IsStarted(flag), E_ERROR);
-    EXPECT_EQ(resultSet.IsAtFirstRow(flag), E_ERROR);
-    EXPECT_EQ(resultSet.IsAtLastRow(flag), E_ERROR);
+    int index = -1;
+    EXPECT_EQ(resultSet.GetColumnCount(count), E_OK);
+    EXPECT_EQ(count, 2);
+    EXPECT_EQ(resultSet.GetColumnName(0, name), E_OK);
+    EXPECT_EQ(name, "id");
+    EXPECT_EQ(resultSet.GetColumnIndex("value", index), E_OK);
+    EXPECT_EQ(index, 1);
     EXPECT_FALSE(resultSet.IsClosed());
+
+    int position = -1;
+    bool flag = true;
+    EXPECT_EQ(resultSet.GoToFirstRow(), E_OK);
+    EXPECT_EQ(resultSet.GetRowIndex(position), E_OK);
+    EXPECT_EQ(position, 0);
+    EXPECT_EQ(resultSet.IsAtFirstRow(flag), E_OK);
+    EXPECT_TRUE(flag);
+    EXPECT_EQ(resultSet.IsStarted(flag), E_OK);
+    EXPECT_TRUE(flag);
+    EXPECT_EQ(resultSet.GoTo(1), E_OK);
+    EXPECT_EQ(resultSet.GoToLastRow(), E_OK);
+    EXPECT_EQ(resultSet.IsAtLastRow(flag), E_OK);
+    EXPECT_TRUE(flag);
+    EXPECT_EQ(resultSet.GoToPreviousRow(), E_OK);
+    EXPECT_EQ(resultSet.GetRowIndex(position), E_OK);
+    EXPECT_EQ(position, 1);
+    EXPECT_EQ(resultSet.GoToNextRow(), E_OK);
+    EXPECT_EQ(resultSet.IsEnded(flag), E_OK);
+    EXPECT_FALSE(flag);
+
+    EXPECT_EQ(resultSet.Close(), E_OK);
+    EXPECT_TRUE(resultSet.IsClosed());
 }
 
 /**
