@@ -3703,7 +3703,7 @@ HWTEST_F(CloudDataTest, GetPriorityLevel001, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { TEST_CLOUD_TABLE };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
 }
 
 /**
@@ -3726,7 +3726,7 @@ HWTEST_F(CloudDataTest, GetPriorityLevel002, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { TEST_CLOUD_TABLE };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
 }
 
 /**
@@ -3748,7 +3748,7 @@ HWTEST_F(CloudDataTest, GetPriorityLevel003, TestSize.Level1)
     DistributedRdb::RdbService::Option option{ .mode = GeneralStore::SyncMode::CLOUD_CLOUD_FIRST, .isAsync = true };
     DistributedRdb::PredicatesMemo memo;
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
 }
 
 /**
@@ -3773,7 +3773,7 @@ HWTEST_F(CloudDataTest, GetPriorityLevel004, TestSize.Level1)
         .isAutoSync = true };
     DistributedRdb::PredicatesMemo memo;
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
 }
 
 /**
@@ -4159,7 +4159,7 @@ HWTEST_F(CloudDataTest, IsPriority001, TestSize.Level1)
     DistributedRdb::PredicatesMemo memo;
     memo.tables_ = { "teat_cloud_table", "teat_cloud_table1" };
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
     EXPECT_FALSE(priority_);
 }
 
@@ -4187,7 +4187,7 @@ HWTEST_F(CloudDataTest, IsPriority002, TestSize.Level1)
     }
     memo.AddOperation(DistributedRdb::RdbPredicateOperator::IN, "test", names);
     auto metaData = DistributedRdb::RdbServiceImpl::GetStoreMetaData(param);
-    rdbServiceImpl.DoCloudSync(metaData, option, memo, nullptr);
+    rdbServiceImpl.DoCloudSync(metaData, option, memo);
     EXPECT_TRUE(priority_);
 }
 

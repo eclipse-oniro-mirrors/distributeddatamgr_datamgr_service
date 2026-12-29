@@ -602,7 +602,7 @@ int32_t RdbServiceImpl::Sync(const RdbSyncerParam &param, const Option &option, 
     }
     if (option.mode < DistributedData::GeneralStore::CLOUD_END &&
         option.mode >= DistributedData::GeneralStore::CLOUD_BEGIN) {
-        DoCloudSync(meta, option, predicates, async);
+        DoCloudSync(meta, option, predicates);
         return RDB_OK;
     }
 
@@ -614,7 +614,7 @@ int32_t RdbServiceImpl::Sync(const RdbSyncerParam &param, const Option &option, 
         return RDB_ERROR;
     }
 
-    return DoSync(syncMeta, option, predicates, async);
+    return DoSync(syncMeta, option, predicates);
 }
 
 int32_t RdbServiceImpl::StopCloudSync(const RdbSyncerParam &param)
@@ -721,10 +721,10 @@ void RdbServiceImpl::HandleSyncError(const std::vector<std::string> &devices, Di
 }
 
 std::function<int()> RdbServiceImpl::GetSyncTask(const StoreMetaData &metaData, const RdbService::Option &option,
-    const PredicatesMemo &predicates, const AsyncDetail &async)
+    const PredicatesMemo &predicates)
 {
     auto pid = IPCSkeleton::GetCallingPid();
-    return [metaData, option, predicates, async, pid, this]() -> int {
+    return [metaData, option, predicates, pid, this]() -> int {
         auto store = GetStore(metaData);
         if (store == nullptr) {
             return RDB_ERROR;
@@ -770,7 +770,7 @@ std::function<int()> RdbServiceImpl::GetSyncTask(const StoreMetaData &metaData, 
 }
 
 int RdbServiceImpl::DoSync(const StoreMetaData &meta, const RdbService::Option &option,
-    const PredicatesMemo &predicates, const AsyncDetail &async)
+    const PredicatesMemo &predicates)
 {
     // Check sync permission when error detail is enabled
     if (option.enableErrorDetail &&
@@ -780,7 +780,7 @@ int RdbServiceImpl::DoSync(const StoreMetaData &meta, const RdbService::Option &
         return RDB_NO_SYNC_PERMISSION;
     }
 
-    auto task = GetSyncTask(meta, option, predicates, async);
+    auto task = GetSyncTask(meta, option, predicates);
     if (task == nullptr) {
         return RDB_ERROR;
     }
@@ -877,7 +877,7 @@ void RdbServiceImpl::DoCompensateSync(const BindEvent &event)
 }
 
 void RdbServiceImpl::DoCloudSync(const StoreMetaData &metaData, const RdbService::Option &option,
-    const PredicatesMemo &predicates, const AsyncDetail &async)
+    const PredicatesMemo &predicates)
 {
     StoreInfo storeInfo = GetStoreInfoEx(metaData);
     std::shared_ptr<RdbQuery> query = nullptr;
@@ -890,28 +890,18 @@ void RdbServiceImpl::DoCloudSync(const StoreMetaData &metaData, const RdbService
                                  const GenDetails &result) mutable {
         OnAsyncComplete(tokenId, pid, seqNum, HandleGenDetails(result));
     };
-    GenAsync syncCallback = [async, bundleName = storeInfo.bundleName, storeName = storeInfo.storeName](
-                                const GenDetails &details) {
-        ZLOGD("Cloud Sync complete, bundleName:%{public}s, storeName:%{public}s", bundleName.c_str(),
-            Anonymous::Change(storeName).c_str());
-        if (async != nullptr) {
-            async(HandleGenDetails(details));
-        }
-    };
     auto highMode = (!predicates.tables_.empty() && option.mode == DistributedData::GeneralStore::CLOUD_CLOUD_FIRST)
                         ? GeneralStore::ASSETS_SYNC_MODE
                         : (option.isAutoSync ? GeneralStore::AUTO_SYNC_MODE : GeneralStore::MANUAL_SYNC_MODE);
     auto mixMode = static_cast<int32_t>(GeneralStore::MixMode(option.mode, highMode));
-    SyncParam syncParam = { mixMode, (option.isAsync ? 0 : static_cast<int32_t>(WAIT_TIME)), option.isCompensation };
+    SyncParam syncParam = { mixMode, 0, option.isCompensation };
     syncParam.asyncDownloadAsset = metaData.asyncDownloadAsset;
     syncParam.isDownloadOnly = option.isDownloadOnly;
     syncParam.isEnablePredicate = option.isEnablePredicate;
     syncParam.isFullSync = option.isFullSync;
     syncParam.assetDownloadOnDemand = metaData.assetDownloadOnDemand;
     auto info = ChangeEvent::EventInfo(syncParam, option.isAutoSync, query,
-        option.isAutoSync ? nullptr
-        : option.isAsync  ? asyncCallback
-                          : syncCallback);
+        option.isAutoSync ? nullptr : asyncCallback);
     auto evt = std::make_unique<ChangeEvent>(std::move(storeInfo), std::move(info));
     EventCenter::GetInstance().PostEvent(std::move(evt));
 }
@@ -2219,7 +2209,7 @@ void RdbServiceImpl::OnCloudDataChange(const StoreMetaData &metaData, const RdbC
 
     PredicatesMemo predicates;
     predicates.tables_ = std::move(tables);
-    DoCloudSync(metaData, option, predicates, nullptr);
+    DoCloudSync(metaData, option, predicates);
 }
 
 void RdbServiceImpl::OnSearchableChange(const StoreMetaData &metaData, const RdbNotifyConfig &config,

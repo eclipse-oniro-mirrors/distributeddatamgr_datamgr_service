@@ -23,6 +23,7 @@
 #include "log_print.h"
 #include "qos_manager.h"
 #include "rdb_result_set_stub.h"
+#include "store/general_store.h"
 #include "utils/anonymous.h"
 
 namespace OHOS::DistributedRdb {
@@ -228,10 +229,21 @@ int32_t RdbServiceStub::OnRemoteDoSync(MessageParcel &data, MessageParcel &reply
         return IPC_STUB_INVALID_DATA_ERR;
     }
 
-    Details result = {};
-    auto status = Sync(param, option, predicates, [&result](Details &&details) { result = std::move(details); });
-    if (!ITypesUtil::Marshal(reply, status, result)) {
-        ZLOGE("Marshal status:0x%{public}x result size:%{public}zu", status, result.size());
+    if (option.mode < DistributedData::GeneralStore::NEARBY_BEGIN ||
+        option.mode >= DistributedData::GeneralStore::NEARBY_END) {
+        ZLOGE("invalid mode for do sync, mode:%{public}d, bundleName_:%{public}s, storeName_:%{public}s",
+            option.mode, param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
+        auto status = static_cast<int32_t>(RDB_INVALID_ARGS);
+        if (!ITypesUtil::Marshal(reply, status, Details {})) {
+            ZLOGE("Marshal status:0x%{public}x", status);
+            return IPC_STUB_WRITE_PARCEL_ERR;
+        }
+        return RDB_OK;
+    }
+
+    auto status = Sync(param, option, predicates, nullptr);
+    if (!ITypesUtil::Marshal(reply, status, Details {})) {
+        ZLOGE("Marshal status:0x%{public}x", status);
         return IPC_STUB_WRITE_PARCEL_ERR;
     }
     return RDB_OK;
