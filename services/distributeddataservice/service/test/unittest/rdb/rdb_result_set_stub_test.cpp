@@ -17,6 +17,7 @@
 #include "rdb_result_set_stub.h"
 
 #include <atomic>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -484,6 +485,32 @@ HWTEST_F(RdbResultSetStubTest, OnClose_CloseFails_SlotRetainedUntilStubDestroyed
     EXPECT_TRUE(static_cast<bool>(RdbResultSetSlot::Reserve()));
 }
 
+namespace {
+// Wait for the start flag and then close the stub; runs on the closer threads.
+void CloseStubWhenStarted(std::shared_ptr<RdbResultSetStub> rdbResultSetStub, const std::atomic<bool> &go)
+{
+    while (!go.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    MessageParcel request;
+    request.WriteInterfaceToken(INTERFACE_TOKEN);
+    MessageParcel reply;
+    MessageOption option;
+    rdbResultSetStub->OnRemoteRequest(RdbResultSetStub::Code::CMD_CLOSE, request, reply, option);
+}
+
+// Repeatedly reserve and release one slot, counting successful reservations; runs on the hammering threads.
+void HammerReserve(int32_t rounds, std::atomic<int32_t> &reserved)
+{
+    for (int32_t round = 0; round < rounds; ++round) {
+        auto slot = RdbResultSetSlot::Reserve();
+        if (static_cast<bool>(slot)) {
+            reserved.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+} // namespace
+
 /**
 * @tc.name: OnClose_ConcurrentCloseSameStub_SlotReleasedOnce
 * @tc.desc: Closing the same stub concurrently from two threads releases exactly one slot, so at most one new
@@ -513,16 +540,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ConcurrentCloseSameStub_SlotReleasedOnce,
         std::atomic<bool> go{ false };
         std::vector<std::thread> closers;
         for (int32_t i = 0; i < closerCount; ++i) {
-            closers.emplace_back([&go, &rdbResultSetStub]() {
-                while (!go.load(std::memory_order_acquire)) {
-                    std::this_thread::yield();
-                }
-                MessageParcel request;
-                request.WriteInterfaceToken(INTERFACE_TOKEN);
-                MessageParcel reply;
-                MessageOption option;
-                rdbResultSetStub->OnRemoteRequest(RdbResultSetStub::Code::CMD_CLOSE, request, reply, option);
-            });
+            closers.emplace_back(CloseStubWhenStarted, rdbResultSetStub, std::cref(go));
         }
         go.store(true, std::memory_order_release);
         for (auto &closer : closers) {
@@ -642,14 +660,7 @@ HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentHammer_SlotsFullyAc
     std::atomic<int32_t> reserved{ 0 };
     std::vector<std::thread> hammering;
     for (int32_t i = 0; i < threadCount; ++i) {
-        hammering.emplace_back([&reserved]() {
-            for (int32_t round = 0; round < rounds; ++round) {
-                auto slot = RdbResultSetSlot::Reserve();
-                if (static_cast<bool>(slot)) {
-                    reserved.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-        });
+        hammering.emplace_back(HammerReserve, rounds, std::ref(reserved));
     }
     for (auto &worker : hammering) {
         worker.join();
