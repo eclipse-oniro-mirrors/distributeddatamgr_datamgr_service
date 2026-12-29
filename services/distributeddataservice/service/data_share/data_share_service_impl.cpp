@@ -85,6 +85,7 @@ __attribute__((used)) DataShareServiceImpl::Factory DataShareServiceImpl::factor
 // decimal base
 static constexpr int DECIMAL_BASE = 10;
 static constexpr std::chrono::milliseconds SET_CRITICAL_WAIT_TIME(10000); // 10s
+static constexpr uint32_t XCOLLIE_TIMEOUT_SECONDS = 5;
 // SQL keywords indicating cross-table operations (subquery/join/union) or DDL/DML.
 // \b word boundary keeps legal column names like update_time from false positives.
 // remindTimer is the internal scheduler scalar function registered by RdbDelegate, it is only
@@ -135,7 +136,7 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::InsertEx(const std::string &ur
     const DataShareValuesBucket &valuesBucket)
 {
     std::string func = __FUNCTION__;
-    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY);
+    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY, XCOLLIE_TIMEOUT_SECONDS);
     if (GetSilentProxyStatus(uri, false) != E_OK) {
         ZLOGW("silent proxy disable, %{public}s", URIUtils::Anonymous(uri).c_str());
         return std::make_pair(ERROR, 0);
@@ -281,7 +282,7 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::UpdateEx(const std::string &ur
     const DataSharePredicates &predicate, const DataShareValuesBucket &valuesBucket)
 {
     std::string func = __FUNCTION__;
-    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY);
+    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY, XCOLLIE_TIMEOUT_SECONDS);
     if (GetSilentProxyStatus(uri, false) != E_OK) {
         ZLOGW("silent proxy disable, %{public}s", URIUtils::Anonymous(uri).c_str());
         return std::make_pair(ERROR, 0);
@@ -321,7 +322,7 @@ std::pair<int32_t, int32_t> DataShareServiceImpl::DeleteEx(const std::string &ur
     const DataSharePredicates &predicate)
 {
     std::string func = __FUNCTION__;
-    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY);
+    XCollie xcollie(func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY, XCOLLIE_TIMEOUT_SECONDS);
     if (GetSilentProxyStatus(uri, false) != E_OK) {
         ZLOGW("silent proxy disable, %{public}s", URIUtils::Anonymous(uri).c_str());
         return std::make_pair(ERROR, 0);
@@ -358,8 +359,8 @@ std::shared_ptr<DataShareResultSet> DataShareServiceImpl::Query(const std::strin
     const DataSharePredicates &predicates, const std::vector<std::string> &columns, int &errCode)
 {
     std::string func = __FUNCTION__;
-    XCollie xcollie(std::string(LOG_TAG) + "::" + func,
-                    XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY);
+    XCollie xcollie(
+        std::string(LOG_TAG) + "::" + func, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY, XCOLLIE_TIMEOUT_SECONDS);
     if (GetSilentProxyStatus(uri, false) != E_OK) {
         ZLOGW("silent proxy disable, %{public}s", URIUtils::Anonymous(uri).c_str());
         return nullptr;
@@ -398,6 +399,8 @@ std::shared_ptr<DataShareResultSet> DataShareServiceImpl::Query(const std::strin
 
 int32_t DataShareServiceImpl::AddTemplate(const std::string &uri, const int64_t subscriberId, const Template &tplt)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     auto context = std::make_shared<Context>(uri);
     TemplateId tpltId;
     tpltId.subscriberId_ = subscriberId;
@@ -418,6 +421,8 @@ int32_t DataShareServiceImpl::AddTemplate(const std::string &uri, const int64_t 
 
 int32_t DataShareServiceImpl::DelTemplate(const std::string &uri, const int64_t subscriberId)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     auto context = std::make_shared<Context>(uri);
     TemplateId tpltId;
     tpltId.subscriberId_ = subscriberId;
@@ -659,6 +664,8 @@ std::vector<OperationResult> DataShareServiceImpl::DisableRdbSubs(
 std::vector<OperationResult> DataShareServiceImpl::SubscribePublishedData(const std::vector<std::string> &uris,
     const int64_t subscriberId, const sptr<IDataProxyPublishedDataObserver> observer)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     std::vector<OperationResult> results;
     std::string callerBundleName;
     if (!GetCallerBundleName(callerBundleName)) {
@@ -1120,6 +1127,8 @@ int32_t DataShareServiceImpl::OnAppUninstall(const std::string &bundleName, int3
 
 void DataShareServiceImpl::NotifyObserver(const std::string &uri)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     auto anonymous = URIUtils::Anonymous(uri);
     ZLOGD_MACRO("%{public}s try notified", anonymous.c_str());
     auto context = std::make_shared<Context>(uri);
@@ -1297,7 +1306,7 @@ void DataShareServiceImpl::EraseCalledTokenIdCache(const std::string &bundleName
 int32_t DataShareServiceImpl::GetSilentProxyStatus(const std::string &uri, bool isCreateHelper)
 {
     XCollie xcollie(std::string(LOG_TAG) + "::" + std::string(__FUNCTION__),
-                    XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY);
+        XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY, XCOLLIE_TIMEOUT_SECONDS);
     uint32_t callerTokenId = IPCSkeleton::GetCallingTokenID();
     if (isCreateHelper) {
         auto errCode = GetBMSAndMetaDataStatus(uri, callerTokenId);
@@ -1366,6 +1375,8 @@ bool DataShareServiceImpl::GetCallerBundleInfo(BundleInfo &callerBundleInfo)
 std::vector<DataProxyResult> DataShareServiceImpl::PublishProxyData(const std::vector<DataShareProxyData> &proxyDatas,
     const DataProxyConfig &proxyConfig)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     std::vector<DataProxyResult> result;
     BundleInfo callerBundleInfo;
     if (!GetCallerBundleInfo(callerBundleInfo)) {
@@ -1441,6 +1452,8 @@ std::vector<DataProxyResult> DataShareServiceImpl::DeleteAndNotifyProxyData(cons
 std::vector<DataProxyGetResult> DataShareServiceImpl::GetProxyData(const std::vector<std::string> &uris,
     const DataProxyConfig &proxyConfig)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     std::vector<DataProxyGetResult> result;
     BundleInfo callerBundleInfo;
     if (!GetCallerBundleInfo(callerBundleInfo)) {
@@ -1473,6 +1486,8 @@ std::vector<DataProxyGetResult> DataShareServiceImpl::GetProxyData(const std::ve
 std::vector<DataProxyResult> DataShareServiceImpl::SubscribeProxyData(const std::vector<std::string> &uris,
     const sptr<IProxyDataObserver> observer)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     std::vector<DataProxyResult> results = {};
     BundleInfo callerBundleInfo;
     if (!GetCallerBundleInfo(callerBundleInfo)) {
@@ -1783,6 +1798,8 @@ std::pair<int32_t, ConnectionInterfaceInfo> DataShareServiceImpl::GetConnectionI
 DataProxyResult DataShareServiceImpl::PutValue(const std::string &uri, const std::string &key,
     const DataProxyValue &value, const DataProxyConfig &proxyConfig)
 {
+    XCollie xcollie(std::string(LOG_TAG) + "::" + __FUNCTION__, XCollie::XCOLLIE_LOG | XCollie::XCOLLIE_RECOVERY,
+        XCOLLIE_TIMEOUT_SECONDS);
     BundleInfo callerBundleInfo;
     if (!GetCallerBundleInfo(callerBundleInfo)) {
         ZLOGE("get callerBundleInfo failed");
