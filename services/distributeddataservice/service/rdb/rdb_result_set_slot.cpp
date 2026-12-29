@@ -43,32 +43,29 @@ RdbResultSetSlot::~RdbResultSetSlot()
     Surrender();
 }
 
-RdbResultSetSlot::RdbResultSetSlot(RdbResultSetSlot &&other) noexcept : held_(other.held_)
+RdbResultSetSlot::RdbResultSetSlot(RdbResultSetSlot &&other) noexcept : held_(other.held_.exchange(false))
 {
-    other.held_ = false;
 }
 
 RdbResultSetSlot &RdbResultSetSlot::operator=(RdbResultSetSlot &&other) noexcept
 {
     if (this != &other) {
         Surrender();
-        held_ = other.held_;
-        other.held_ = false;
+        held_ = other.held_.exchange(false);
     }
     return *this;
 }
 
 RdbResultSetSlot::operator bool() const
 {
-    return held_;
+    return held_.load();
 }
 
 void RdbResultSetSlot::Surrender()
 {
-    if (!held_) {
+    if (!held_.exchange(false)) {
         return;
     }
-    held_ = false;
     int32_t current = g_openResultSets.load();
     while (current > 0) {
         if (g_openResultSets.compare_exchange_weak(current, current - 1)) {

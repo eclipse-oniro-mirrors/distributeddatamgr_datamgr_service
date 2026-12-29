@@ -16,12 +16,13 @@
 #ifndef DISTRIBUTED_RDB_RDB_RESULT_SET_SLOT_H
 #define DISTRIBUTED_RDB_RDB_RESULT_SET_SLOT_H
 
+#include <atomic>
 #include <cstdint>
 
 namespace OHOS::DistributedRdb {
 // Move-only admission token for remote query result sets resident in service memory. Reserve one before executing
 // a remote query; it is given back when the token is surrendered or destroyed, whichever happens first. Copy is
-// deleted so one reservation can never be counted twice.
+// deleted and the held flag is atomic so concurrent surrender attempts release exactly one reservation.
 class RdbResultSetSlot final {
 public:
     // Max count of remote query result sets resident in service memory at the same time.
@@ -35,11 +36,12 @@ public:
     RdbResultSetSlot(const RdbResultSetSlot &) = delete;
     RdbResultSetSlot &operator=(const RdbResultSetSlot &) = delete;
     explicit operator bool() const;
-    // Give back the reserved slot before the token is destroyed.
+    // Give back the reserved slot before the token is destroyed. Safe to call concurrently; only the call that
+    // flips the held flag releases the reservation.
     void Surrender();
 
 private:
-    bool held_ = false;
+    std::atomic<bool> held_{ false };
 };
 } // namespace OHOS::DistributedRdb
 #endif // DISTRIBUTED_RDB_RDB_RESULT_SET_SLOT_H
