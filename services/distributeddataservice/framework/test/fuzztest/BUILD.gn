@@ -20,12 +20,21 @@ group("fuzztest") {
 
   deps = [
     "autocacheobserver_fuzzer:fuzztest",
+    "base64_utils_fuzzer:fuzztest",
+    "block_integer_fuzzer:fuzztest",
+    "cloudevent_fuzzer:fuzztest",
+    "cloudlastsyncinfo_fuzzer:fuzztest",
+    "cloudmark_fuzzer:fuzztest",
     "flowcontrolmanager_fuzzer:fuzztest",
     "metadata_fuzzer:fuzztest",
     "powermanager_fuzzer:fuzztest",
+    "refcount_fuzzer:fuzztest",
+    "remotechangeevent_fuzzer:fuzztest",
     "schemameta_fuzzer:fuzztest",
+    "serializable_fuzzer:fuzztest",
     "storedebuginfo_fuzzer:fuzztest",
     "storemetadata_fuzzer:fuzztest",
+    "syncevent_fuzzer:fuzztest",
     "utils_fuzzer:fuzztest",
   ]
 }
