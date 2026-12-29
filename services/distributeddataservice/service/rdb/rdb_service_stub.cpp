@@ -33,7 +33,7 @@ namespace {
 int32_t ReplyResultSet(MessageParcel &reply, int32_t status, const RdbSyncerParam &param,
     std::shared_ptr<NativeRdb::ResultSet> resultSet, RdbResultSetSlot slot = {})
 {
-    sptr<RdbResultSetStub> object = new(std::nothrow) RdbResultSetStub(resultSet, std::move(slot));
+    sptr<RdbResultSetStub> object = new (std::nothrow) RdbResultSetStub(resultSet, std::move(slot));
     if (object == nullptr) {
         ZLOGE("Failed to create RdbResultSetStub object.bundleName:%{public}s storeName:%{public}s",
             param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());

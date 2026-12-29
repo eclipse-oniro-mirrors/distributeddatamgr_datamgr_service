@@ -22,7 +22,7 @@
 
 namespace OHOS::DistributedRdb {
 namespace {
-std::atomic<int32_t> g_openResultSets { 0 };
+std::atomic<int32_t> g_openResultSets{ 0 };
 }
 
 RdbResultSetSlot RdbResultSetSlot::Reserve()

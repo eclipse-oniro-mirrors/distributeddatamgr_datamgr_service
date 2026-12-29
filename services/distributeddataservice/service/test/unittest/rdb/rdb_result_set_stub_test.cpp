@@ -215,11 +215,7 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ReservedSlotReleased_AcquireSucceeds, Tes
     freed = {};
     std::vector<RdbResultSetSlot> refill;
     int32_t acquired = 0;
-    while (true) {
-        auto held = RdbResultSetSlot::Reserve();
-        if (!static_cast<bool>(held)) {
-            break;
-        }
+    for (auto held = RdbResultSetSlot::Reserve(); static_cast<bool>(held); held = RdbResultSetSlot::Reserve()) {
         refill.push_back(std::move(held));
         ++acquired;
     }
@@ -507,15 +503,16 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ConcurrentCloseSameStub_SlotReleasedOnce,
         slots.push_back(std::move(held));
     }
 
-    constexpr int32_t ROUNDS = 50;
-    for (int32_t round = 0; round < ROUNDS; ++round) {
+    constexpr int32_t rounds = 50;
+    constexpr int32_t closerCount = 2;
+    for (int32_t round = 0; round < rounds; ++round) {
         auto slot = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(slot));
         std::shared_ptr<RdbResultSetStub> rdbResultSetStub =
             std::make_shared<RdbResultSetStub>(result, std::move(slot));
         std::atomic<bool> go{ false };
         std::vector<std::thread> closers;
-        for (int32_t i = 0; i < 2; ++i) {
+        for (int32_t i = 0; i < closerCount; ++i) {
             closers.emplace_back([&go, &rdbResultSetStub]() {
                 while (!go.load(std::memory_order_acquire)) {
                     std::this_thread::yield();
@@ -578,20 +575,19 @@ HWTEST_F(RdbResultSetStubTest, MoveAssignment_ReleasesOldAndTakesNew_SlotAccount
 }
 
 /**
-* @tc.name: ReserveAndSurrender_ConcurrentAccess_SlotsFullyAccounted
-* @tc.desc: Concurrent Reserve never overshoots the global limit, concurrent reserve and release keep all slots
-*           accounted, and every slot is available again afterwards.
+* @tc.name: Reserve_ConcurrentUnderFullLimit_ExactlyRemainingSucceed
+* @tc.desc: Concurrent Reserve never overshoots the global limit: with one slot fewer than the worker count
+*           available, exactly that many workers obtain a slot and hold it until the observation is done.
 * @tc.type: FUNC
 * @tc.require:
 * @tc.author: agent
 */
-HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentAccess_SlotsFullyAccounted, TestSize.Level1)
+HWTEST_F(RdbResultSetStubTest, Reserve_ConcurrentUnderFullLimit_ExactlyRemainingSucceed, TestSize.Level1)
 {
-    constexpr int32_t THREAD_COUNT = 8;
-    constexpr int32_t ROUNDS = 200;
-    constexpr int32_t HELD_BEFORE = RdbResultSetSlot::MAX_OPEN_RESULT_SETS - (THREAD_COUNT - 1);
+    constexpr int32_t threadCount = 8;
+    constexpr int32_t heldBefore = RdbResultSetSlot::MAX_OPEN_RESULT_SETS - (threadCount - 1);
     std::vector<RdbResultSetSlot> heldSlots;
-    for (int32_t i = 0; i < HELD_BEFORE; ++i) {
+    for (int32_t i = 0; i < heldBefore; ++i) {
         auto slot = RdbResultSetSlot::Reserve();
         ASSERT_TRUE(static_cast<bool>(slot));
         heldSlots.push_back(std::move(slot));
@@ -602,7 +598,7 @@ HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentAccess_SlotsFullyAc
     std::atomic<bool> finish{ false };
     std::atomic<int32_t> arrived{ 0 };
     std::vector<std::thread> workers;
-    for (int32_t i = 0; i < THREAD_COUNT; ++i) {
+    for (int32_t i = 0; i < threadCount; ++i) {
         workers.emplace_back([&started, &finish, &succeeded, &arrived]() {
             while (!started.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
@@ -620,21 +616,34 @@ HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentAccess_SlotsFullyAc
         });
     }
     started.store(true, std::memory_order_release);
-    while (arrived.load(std::memory_order_acquire) < THREAD_COUNT) {
+    while (arrived.load(std::memory_order_acquire) < threadCount) {
         std::this_thread::yield();
     }
-    EXPECT_EQ(succeeded.load(), THREAD_COUNT - 1);
+    EXPECT_EQ(succeeded.load(), threadCount - 1);
     finish.store(true, std::memory_order_release);
     for (auto &worker : workers) {
         worker.join();
     }
     heldSlots.clear();
+}
 
+/**
+* @tc.name: ReserveAndSurrender_ConcurrentHammer_SlotsFullyAccounted
+* @tc.desc: Concurrent reserve and release keeps every slot accounted, and all slots are available again after
+*           the hammering threads finish.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: agent
+*/
+HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentHammer_SlotsFullyAccounted, TestSize.Level1)
+{
+    constexpr int32_t threadCount = 8;
+    constexpr int32_t rounds = 200;
     std::atomic<int32_t> reserved{ 0 };
     std::vector<std::thread> hammering;
-    for (int32_t i = 0; i < THREAD_COUNT; ++i) {
+    for (int32_t i = 0; i < threadCount; ++i) {
         hammering.emplace_back([&reserved]() {
-            for (int32_t round = 0; round < ROUNDS; ++round) {
+            for (int32_t round = 0; round < rounds; ++round) {
                 auto slot = RdbResultSetSlot::Reserve();
                 if (static_cast<bool>(slot)) {
                     reserved.fetch_add(1, std::memory_order_relaxed);
@@ -645,16 +654,12 @@ HWTEST_F(RdbResultSetStubTest, ReserveAndSurrender_ConcurrentAccess_SlotsFullyAc
     for (auto &worker : hammering) {
         worker.join();
     }
-    EXPECT_EQ(reserved.load(), THREAD_COUNT * ROUNDS);
+    EXPECT_EQ(reserved.load(), threadCount * rounds);
 
     std::vector<RdbResultSetSlot> slots;
     int32_t acquired = 0;
-    while (true) {
-        auto slot = RdbResultSetSlot::Reserve();
-        if (!static_cast<bool>(slot)) {
-            break;
-        }
-        slots.push_back(std::move(slot));
+    for (auto held = RdbResultSetSlot::Reserve(); static_cast<bool>(held); held = RdbResultSetSlot::Reserve()) {
+        slots.push_back(std::move(held));
         ++acquired;
     }
     EXPECT_EQ(acquired, RdbResultSetSlot::MAX_OPEN_RESULT_SETS);

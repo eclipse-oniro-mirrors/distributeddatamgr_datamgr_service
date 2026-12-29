@@ -247,7 +247,7 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_UnmarshalFails_ReturnsInvalid
     MessageParcel request;
     request.WriteInterfaceToken(SERVICE_INTERFACE_TOKEN);
     uint8_t data = 0xFF;
-    request.WriteBuffer(&data, 1);
+    request.WriteBuffer(&data, sizeof(data));
     request.RewindRead(0);
     MessageParcel reply;
     EXPECT_EQ(stub.OnRemoteRequest(RemoteQueryCode(), request, reply), IPC_STUB_INVALID_DATA_ERR);
@@ -343,12 +343,8 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_QuerySucceeds_SlotReleasedWit
 
     std::vector<RdbResultSetSlot> slots;
     int32_t acquired = 0;
-    while (true) {
-        auto slot = RdbResultSetSlot::Reserve();
-        if (!static_cast<bool>(slot)) {
-            break;
-        }
-        slots.push_back(std::move(slot));
+    for (auto held = RdbResultSetSlot::Reserve(); static_cast<bool>(held); held = RdbResultSetSlot::Reserve()) {
+        slots.push_back(std::move(held));
         ++acquired;
     }
     EXPECT_EQ(acquired, RdbResultSetSlot::MAX_OPEN_RESULT_SETS);
