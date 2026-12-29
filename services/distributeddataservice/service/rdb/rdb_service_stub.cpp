@@ -22,12 +22,52 @@
 #include "itypes_util.h"
 #include "log_print.h"
 #include "qos_manager.h"
+#include "rdb_hiview_adapter.h"
 #include "rdb_result_set_stub.h"
 #include "utils/anonymous.h"
 
 namespace OHOS::DistributedRdb {
 using Anonymous = DistributedData::Anonymous;
 using OHOS::DistributedData::QosManager;
+namespace {
+int32_t RejectResultSet(MessageParcel &reply, const RdbSyncerParam &param, const std::string &scene)
+{
+    ZLOGW("Open result sets reached limit:%{public}d, scene:%{public}s, bundleName:%{public}s, storeName:%{public}s",
+        RdbResultSetSlot::MAX_OPEN_RESULT_SETS, scene.c_str(), param.bundleName_.c_str(),
+        Anonymous::Change(param.storeName_).c_str());
+    RdbHiViewAdapter::GetInstance().ReportRdbFault({ REMOTE_QUERY, REMOTE_QUERY_RESULT_SET_LIMIT, param.bundleName_,
+        scene + " rejected, open result sets reached limit "
+            + std::to_string(RdbResultSetSlot::MAX_OPEN_RESULT_SETS) });
+    sptr<RdbResultSetStub> object = new(std::nothrow) RdbResultSetStub(nullptr);
+    if (object == nullptr) {
+        ZLOGE("Failed to create RdbResultSetStub object.bundleName:%{public}s storeName:%{public}s",
+            param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
+        return ERR_NULL_OBJECT;
+    }
+    int32_t status = RDB_ERROR;
+    if (!ITypesUtil::Marshal(reply, status, object->AsObject())) {
+        ZLOGE("Marshal status:0x%{public}x", status);
+        return IPC_STUB_WRITE_PARCEL_ERR;
+    }
+    return RDB_OK;
+}
+
+int32_t ReplyResultSet(MessageParcel &reply, int32_t status, const RdbSyncerParam &param,
+    std::shared_ptr<NativeRdb::ResultSet> resultSet, RdbResultSetSlot slot = {})
+{
+    sptr<RdbResultSetStub> object = new(std::nothrow) RdbResultSetStub(resultSet, std::move(slot));
+    if (object == nullptr) {
+        ZLOGE("Failed to create RdbResultSetStub object.bundleName:%{public}s storeName:%{public}s",
+            param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
+        return ERR_NULL_OBJECT;
+    }
+    if (!ITypesUtil::Marshal(reply, status, object->AsObject())) {
+        ZLOGE("Marshal status:0x%{public}x", status);
+        return IPC_STUB_WRITE_PARCEL_ERR;
+    }
+    return RDB_OK;
+}
+} // namespace
 int32_t RdbServiceStub::OnRemoteObtainDistributedTableName(MessageParcel &data, MessageParcel &reply)
 {
     RdbSyncerParam param;
@@ -316,24 +356,21 @@ int32_t RdbServiceStub::OnRemoteDoRemoteQuery(MessageParcel& data, MessageParcel
     std::vector<std::string> selectionArgs;
     if (!ITypesUtil::Unmarshal(data, param, device, sql, selectionArgs)) {
         ZLOGE("Unmarshal bundleName_:%{public}s storeName_:%{public}s device:%{public}s sql:%{public}s "
-            "selectionArgs size:%{public}zu", param.bundleName_.c_str(),
-            Anonymous::Change(param.storeName_).c_str(), Anonymous::Change(device).c_str(),
-            Anonymous::Change(sql).c_str(), selectionArgs.size());
+              "selectionArgs size:%{public}zu", param.bundleName_.c_str(),
+              Anonymous::Change(param.storeName_).c_str(), Anonymous::Change(device).c_str(),
+              Anonymous::Change(sql).c_str(), selectionArgs.size());
         return IPC_STUB_INVALID_DATA_ERR;
     }
 
+    auto slot = RdbResultSetSlot::Reserve();
+    if (!slot) {
+        return RejectResultSet(reply, param, "remote query");
+    }
     auto [status, resultSet] = RemoteQuery(param, device, sql, selectionArgs);
-    sptr<RdbResultSetStub> object = new(std::nothrow) RdbResultSetStub(resultSet);
-    if (object == nullptr) {
-        ZLOGE("Failed to create RdbResultSetStub object.bundleName:%{public}s storeName:%{public}s",
-            param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
-        return ERR_NULL_OBJECT;
+    if (resultSet == nullptr) {
+        return ReplyResultSet(reply, status, param, resultSet);
     }
-    if (!ITypesUtil::Marshal(reply, status, object->AsObject())) {
-        ZLOGE("Marshal status:0x%{public}x", status);
-        return IPC_STUB_WRITE_PARCEL_ERR;
-    }
-    return RDB_OK;
+    return ReplyResultSet(reply, status, param, resultSet, std::move(slot));
 }
 
 bool RdbServiceStub::CheckInterfaceToken(MessageParcel& data)
@@ -461,17 +498,7 @@ int32_t RdbServiceStub::OnRemoteQuerySharingResource(MessageParcel& data, Messag
     }
 
     auto [status, resultSet] = QuerySharingResource(param, predicates, columns);
-    sptr<RdbResultSetStub> object = new(std::nothrow) RdbResultSetStub(resultSet);
-    if (object == nullptr) {
-        ZLOGE("Failed to create RdbResultSetStub object.bundleName:%{public}s storeName:%{public}s",
-            param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
-        return ERR_NULL_OBJECT;
-    }
-    if (!ITypesUtil::Marshal(reply, status, object->AsObject())) {
-        ZLOGE("Marshal status:0x%{public}x", status);
-        return IPC_STUB_WRITE_PARCEL_ERR;
-    }
-    return RDB_OK;
+    return ReplyResultSet(reply, status, param, resultSet);
 }
 
 int32_t RdbServiceStub::OnDisable(MessageParcel& data, MessageParcel& reply)
