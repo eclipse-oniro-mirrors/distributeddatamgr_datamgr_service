@@ -31,6 +31,7 @@ ohos_unittest("RdbResultSetImplTest") {
     "${data_service_path}/service/rdb/rdb_types_utils.cpp",
     "../../mock/cursor_mock.cpp",
     "rdb_result_set_impl_test.cpp",
+    "rdb_result_set_slot_test.cpp",
   ]
 
   include_dirs = []
