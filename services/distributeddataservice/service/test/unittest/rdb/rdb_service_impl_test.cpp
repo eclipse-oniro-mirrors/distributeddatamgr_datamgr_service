@@ -92,6 +92,23 @@ protected:
     static inline std::shared_ptr<DeviceManagerAdapterMock> deviceManagerAdapterMock = nullptr;
 };
 
+class RejectParcelAllocator final : public Allocator {
+public:
+    void *Alloc(size_t) override
+    {
+        return nullptr;
+    }
+
+    void *Realloc(void *, size_t) override
+    {
+        return nullptr;
+    }
+
+    void Dealloc(void *) override
+    {
+    }
+};
+
 std::shared_ptr<DBStoreMock> RdbServiceImplTest::dbStoreMock_ = std::make_shared<DBStoreMock>();
 StoreMetaData RdbServiceImplTest::metaData_;
 CheckerMock RdbServiceImplTest::systemChecker_;
@@ -460,9 +477,8 @@ HWTEST_F(RdbServiceImplTest, DoSync001, TestSize.Level0)
     StoreMetaData metaData;
     RdbService::Option option;
     PredicatesMemo predicates;
-    AsyncDetail async;
 
-    auto result = service.DoSync(metaData, option, predicates, async);
+    auto result = service.DoSync(metaData, option, predicates);
     EXPECT_EQ(result, RDB_ERROR);
 }
 
@@ -483,9 +499,8 @@ HWTEST_F(RdbServiceImplTest, DoSync002, TestSize.Level0)
     option.seqNum = 1;
 
     PredicatesMemo predicates;
-    AsyncDetail async;
 
-    auto result = service.DoSync(metaData_, option, predicates, async);
+    auto result = service.DoSync(metaData_, option, predicates);
     EXPECT_EQ(result, RDB_OK);
 
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
@@ -508,9 +523,8 @@ HWTEST_F(RdbServiceImplTest, DoSync003, TestSize.Level0)
     option.seqNum = 1;
 
     PredicatesMemo predicates;
-    AsyncDetail async;
     predicates.devices_ = { TEST_SYNC_DEVICE };
-    auto result = service.DoSync(metaData_, option, predicates, async);
+    auto result = service.DoSync(metaData_, option, predicates);
     EXPECT_EQ(result, RDB_OK);
 
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
@@ -535,7 +549,7 @@ HWTEST_F(RdbServiceImplTest, DoSync_004, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "device1" };
 
-    auto result = service.DoSync(invalidMeta, option, predicates, nullptr);
+    auto result = service.DoSync(invalidMeta, option, predicates);
     EXPECT_EQ(result, RDB_NO_SYNC_PERMISSION);
 }
 
@@ -2520,6 +2534,311 @@ HWTEST_F(RdbServiceImplTest, Sync004, TestSize.Level0)
 }
 
 /**
+ * @tc.name: Sync007
+ * @tc.desc: Test Sync when cloud mode with isAutoSync.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, Sync007, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "Sync007";
+    RdbService::Option option{ DistributedData::GeneralStore::CLOUD_BEGIN };
+    option.isAutoSync = true;
+    PredicatesMemo predicates;
+
+    int32_t result = service.Sync(param, option, predicates, nullptr);
+    EXPECT_EQ(result, RDB_OK);
+}
+
+/**
+ * @tc.name: Sync008
+ * @tc.desc: Test Sync when cloud mode with isAsync.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, Sync008, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "Sync008";
+    RdbService::Option option{ DistributedData::GeneralStore::CLOUD_BEGIN };
+    option.isAsync = true;
+    PredicatesMemo predicates;
+
+    int32_t result = service.Sync(param, option, predicates, nullptr);
+    EXPECT_EQ(result, RDB_OK);
+}
+
+/**
+ * @tc.name: OnRemoteDoSync001
+ * @tc.desc: Test OnRemoteDoSync when unmarshal fails.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync001, TestSize.Level0)
+{
+    RdbServiceImpl service;
+
+    MessageParcel data;
+    MessageParcel reply;
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, IPC_STUB_INVALID_DATA_ERR);
+}
+
+/**
+ * @tc.name: OnRemoteDoSync002
+ * @tc.desc: Test OnRemoteDoSync rejects cloud mode CLOUD_BEGIN.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync002, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync002";
+    RdbService::Option option{ DistributedData::GeneralStore::CLOUD_BEGIN };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_INVALID_ARGS);
+    EXPECT_TRUE(details.empty());
+}
+
+/**
+ * @tc.name: OnRemoteDoSync003
+ * @tc.desc: Test OnRemoteDoSync rejects cloud mode CLOUD_CLOUD_FIRST.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync003, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync003";
+    RdbService::Option option{ DistributedData::GeneralStore::CLOUD_CLOUD_FIRST };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_INVALID_ARGS);
+    EXPECT_TRUE(details.empty());
+}
+
+/**
+ * @tc.name: OnRemoteDoSync004
+ * @tc.desc: Test OnRemoteDoSync rejects negative mode.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync004, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync004";
+    RdbService::Option option{ -1 };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_INVALID_ARGS);
+    EXPECT_TRUE(details.empty());
+}
+
+/**
+ * @tc.name: OnRemoteDoSync005
+ * @tc.desc: Test OnRemoteDoSync rejects mode NEARBY_END.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync005, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync005";
+    RdbService::Option option{ DistributedData::GeneralStore::NEARBY_END };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_INVALID_ARGS);
+    EXPECT_TRUE(details.empty());
+}
+
+/**
+ * @tc.name: OnRemoteDoSync006
+ * @tc.desc: Test OnRemoteDoSync rejects mode NEARBY_SUBSCRIBE_REMOTE.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync006, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync006";
+    RdbService::Option option{ DistributedData::GeneralStore::NEARBY_SUBSCRIBE_REMOTE };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_INVALID_ARGS);
+    EXPECT_TRUE(details.empty());
+}
+
+/**
+ * @tc.name: OnRemoteDoSync007
+ * @tc.desc: Test OnRemoteDoSync with valid nearby mode NEARBY_PULL_PUSH.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync007, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync007";
+    RdbService::Option option{ DistributedData::GeneralStore::NEARBY_PULL_PUSH };
+    PredicatesMemo predicates;
+    auto [exists, meta] = RdbServiceImpl::LoadStoreMetaData(param);
+    (void)exists;
+    RdbServiceImpl::SaveSyncMeta(meta);
+
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    int32_t result = service.OnRemoteDoSync(data, reply);
+
+    EXPECT_EQ(result, RDB_OK);
+    int32_t status = -1;
+    Details details;
+    ASSERT_TRUE(ITypesUtil::Unmarshal(reply, status, details));
+    EXPECT_EQ(status, RDB_OK);
+    EXPECT_TRUE(details.empty());
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(meta.GetKeyWithoutPath()), true);
+}
+
+/**
+ * @tc.name: OnRemoteDoSync008
+ * @tc.desc: Test OnRemoteDoSync when reply marshal fails in mode whitelist rejection.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync008, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync008";
+    RdbService::Option option{ DistributedData::GeneralStore::CLOUD_BEGIN };
+    PredicatesMemo predicates;
+
+    MessageParcel data;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    MessageParcel reply;
+    while (reply.GetDataCapacity() - reply.GetWritePosition() >= sizeof(int32_t)) {
+        ASSERT_TRUE(reply.WriteInt32(0));
+    }
+    ASSERT_TRUE(reply.SetAllocator(new RejectParcelAllocator()));
+
+    EXPECT_EQ(service.OnRemoteDoSync(data, reply), IPC_STUB_WRITE_PARCEL_ERR);
+}
+
+/**
+ * @tc.name: OnRemoteDoSync009
+ * @tc.desc: Test OnRemoteDoSync when reply marshal fails in valid nearby sync path.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRemoteDoSync009, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = "OnRemoteDoSync009";
+    RdbService::Option option{ DistributedData::GeneralStore::NEARBY_PULL_PUSH };
+    PredicatesMemo predicates;
+    auto [exists, meta] = RdbServiceImpl::LoadStoreMetaData(param);
+    (void)exists;
+    RdbServiceImpl::SaveSyncMeta(meta);
+
+    MessageParcel data;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, option, predicates));
+
+    MessageParcel reply;
+    while (reply.GetDataCapacity() - reply.GetWritePosition() >= sizeof(int32_t)) {
+        ASSERT_TRUE(reply.WriteInt32(0));
+    }
+    ASSERT_TRUE(reply.SetAllocator(new RejectParcelAllocator()));
+
+    EXPECT_EQ(service.OnRemoteDoSync(data, reply), IPC_STUB_WRITE_PARCEL_ERR);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(meta.GetKeyWithoutPath()), true);
+}
+
+/**
  * @tc.name: QuerySharingResource001
  * @tc.desc: Test QuerySharingResource when CheckParam not pass.
  * @tc.type: FUNC
@@ -4356,7 +4675,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_001, TestSize.Level0)
     option.enableErrorDetail = true;
     PredicatesMemo predicates;
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_OK);
@@ -4380,7 +4699,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_002, TestSize.Level0)
     option.enableErrorDetail = false;
     PredicatesMemo predicates;
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_OK);
@@ -4412,7 +4731,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_003, TestSize.Level0)
     option.enableErrorDetail = true;
     PredicatesMemo predicates;
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_ERROR);
@@ -4440,7 +4759,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_004, TestSize.Level0)
     option.enableErrorDetail = false;
     PredicatesMemo predicates;
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_ERROR);
@@ -4464,7 +4783,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_005, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "invalid_device" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_OK);
@@ -4488,7 +4807,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_006, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "invalid_device" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_OK);
@@ -4512,7 +4831,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_007, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "network_id_1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_ERROR);
@@ -4536,7 +4855,7 @@ HWTEST_F(RdbServiceImplTest, ConvertToDeviceInfo_008, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "network_id_1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_ERROR);
@@ -4563,7 +4882,7 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_001, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "device1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_ERROR);
@@ -4613,7 +4932,7 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_002, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "device1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     EXPECT_EQ(result, RDB_OK); // Should return OK after HandleSyncError is called
@@ -4671,7 +4990,7 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_003, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "device1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     // The metadata sync succeeds and the complete callback observes the data sync failure
@@ -4721,7 +5040,7 @@ HWTEST_F(RdbServiceImplTest, GetSyncTask_004, TestSize.Level0)
     PredicatesMemo predicates;
     predicates.devices_ = { "device1" };
 
-    auto task = service.GetSyncTask(metaData_, option, predicates, nullptr);
+    auto task = service.GetSyncTask(metaData_, option, predicates);
     ASSERT_NE(task, nullptr);
     auto result = task();
     // Both the metadata sync and the data sync succeed, no error is reported.

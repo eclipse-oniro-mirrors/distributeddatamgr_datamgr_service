@@ -225,7 +225,6 @@ private:
         std::shared_ptr<RdbStatic> staticActs_;
     };
 
-    static constexpr uint32_t WAIT_TIME = 30 * 1000;
     static constexpr uint32_t SHARE_WAIT_TIME = 60; // seconds
     static constexpr uint32_t SAVE_CHANNEL_INTERVAL = 5; // minutes
     static constexpr uint32_t SYNC_DURATION = 60 * 1000; // 1min
@@ -240,14 +239,12 @@ private:
 
     void DumpRdbServiceInfo(int fd, std::map<std::string, std::vector<std::string>> &params);
 
-    void DoCloudSync(const StoreMetaData &metaData, const Option &option, const PredicatesMemo &predicates,
-        const AsyncDetail &async);
+    void DoCloudSync(const StoreMetaData &metaData, const Option &option, const PredicatesMemo &predicates);
 
     void DoCompensateSync(const DistributedData::BindEvent& event);
     std::function<int()> GetSyncTask(const StoreMetaData &metaData, const RdbService::Option &option,
-        const PredicatesMemo &predicates, const AsyncDetail &async);
-    int DoSync(const StoreMetaData &meta, const Option &option, const PredicatesMemo &predicates,
-        const AsyncDetail &async);
+        const PredicatesMemo &predicates);
+    int DoSync(const StoreMetaData &meta, const Option &option, const PredicatesMemo &predicates);
     bool IsSyncLimitApp(const StoreMetaData &meta);
 
     int DoAutoSync(const std::vector<std::string> &devices, const StoreMetaData &metaData,
