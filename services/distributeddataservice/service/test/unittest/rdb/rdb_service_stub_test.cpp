@@ -25,7 +25,6 @@
 #include "log_print.h"
 #include "message_parcel.h"
 #include "rdb_result_set_impl.h"
-#include "rdb_result_set_slot.h"
 #include "rdb_types_utils.h"
 #include "store/cursor.h"
 
@@ -254,44 +253,9 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_UnmarshalFails_ReturnsInvalid
 }
 
 /**
-* @tc.name: OnRemoteDoRemoteQuery_OpenResultSetsExhausted_RepliesRdbError
-* @tc.desc: OnRemoteDoRemoteQuery is rejected with RDB_ERROR and an empty result set object when all open result
-*           set slots are held, and the query itself is never executed.
-* @tc.type: FUNC
-* @tc.require:
-* @tc.author: agent
-*/
-HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_OpenResultSetsExhausted_RepliesRdbError, TestSize.Level1)
-{
-    MockRdbServiceStub stub;
-    stub.queryResult_ = { RDB_OK, MakeEmptyResultSet() };
-    MessageParcel request;
-    WriteRemoteQueryRequest(request);
-
-    std::vector<RdbResultSetSlot> slots;
-    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
-        auto slot = RdbResultSetSlot::Reserve();
-        ASSERT_TRUE(static_cast<bool>(slot));
-        slots.push_back(std::move(slot));
-    }
-
-    MessageParcel reply;
-    EXPECT_EQ(stub.OnRemoteRequest(RemoteQueryCode(), request, reply), RDB_OK);
-    EXPECT_EQ(stub.remoteQueryCalls_, 0);
-    int32_t status = RDB_OK;
-    sptr<IRemoteObject> object;
-    EXPECT_TRUE(ITypesUtil::Unmarshal(reply, status, object));
-    EXPECT_EQ(status, RDB_ERROR);
-    EXPECT_NE(object.GetRefPtr(), nullptr);
-
-    slots.clear();
-    EXPECT_TRUE(static_cast<bool>(RdbResultSetSlot::Reserve()));
-}
-
-/**
 * @tc.name: OnRemoteDoRemoteQuery_QueryReturnsNoResultSet_RepliesRdbError
-* @tc.desc: OnRemoteDoRemoteQuery replies RDB_ERROR with an empty result set object and gives the reserved slot
-*           back when the query returns no result set.
+* @tc.desc: OnRemoteDoRemoteQuery replies RDB_ERROR with an empty result set object when the query returns no
+*           result set.
 * @tc.type: FUNC
 * @tc.require:
 * @tc.author: agent
@@ -311,44 +275,30 @@ HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_QueryReturnsNoResultSet_Repli
     EXPECT_TRUE(ITypesUtil::Unmarshal(reply, status, object));
     EXPECT_EQ(status, RDB_ERROR);
     EXPECT_NE(object.GetRefPtr(), nullptr);
-
-    EXPECT_TRUE(static_cast<bool>(RdbResultSetSlot::Reserve()));
 }
 
 /**
-* @tc.name: OnRemoteDoRemoteQuery_QuerySucceeds_SlotReleasedWithReply
-* @tc.desc: OnRemoteDoRemoteQuery transfers the reserved slot to the replied result set object and the slot is
-*           given back once the reply and the object are dropped.
+* @tc.name: OnRemoteDoRemoteQuery_QuerySucceeds_RepliesResultSet
+* @tc.desc: OnRemoteDoRemoteQuery replies RDB_OK with the result set object from the query.
 * @tc.type: FUNC
 * @tc.require:
 * @tc.author: agent
 */
-HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_QuerySucceeds_SlotReleasedWithReply, TestSize.Level1)
+HWTEST_F(RdbServiceStubTest, OnRemoteDoRemoteQuery_QuerySucceeds_RepliesResultSet, TestSize.Level1)
 {
     MockRdbServiceStub stub;
     stub.queryResult_ = { RDB_OK, MakeEmptyResultSet() };
     MessageParcel request;
     WriteRemoteQueryRequest(request);
 
-    {
-        MessageParcel reply;
-        EXPECT_EQ(stub.OnRemoteRequest(RemoteQueryCode(), request, reply), RDB_OK);
-        EXPECT_EQ(stub.remoteQueryCalls_, 1);
-        int32_t status = RDB_ERROR;
-        sptr<IRemoteObject> object;
-        EXPECT_TRUE(ITypesUtil::Unmarshal(reply, status, object));
-        EXPECT_EQ(status, RDB_OK);
-        EXPECT_NE(object.GetRefPtr(), nullptr);
-    }
-
-    std::vector<RdbResultSetSlot> slots;
-    int32_t acquired = 0;
-    for (auto held = RdbResultSetSlot::Reserve(); static_cast<bool>(held); held = RdbResultSetSlot::Reserve()) {
-        slots.push_back(std::move(held));
-        ++acquired;
-    }
-    EXPECT_EQ(acquired, MAX_OPEN_RESULT_SETS);
-    slots.clear();
+    MessageParcel reply;
+    EXPECT_EQ(stub.OnRemoteRequest(RemoteQueryCode(), request, reply), RDB_OK);
+    EXPECT_EQ(stub.remoteQueryCalls_, 1);
+    int32_t status = RDB_ERROR;
+    sptr<IRemoteObject> object;
+    EXPECT_TRUE(ITypesUtil::Unmarshal(reply, status, object));
+    EXPECT_EQ(status, RDB_OK);
+    EXPECT_NE(object.GetRefPtr(), nullptr);
 }
 } // namespace RdbServiceStubTest
 } // namespace OHOS::Test

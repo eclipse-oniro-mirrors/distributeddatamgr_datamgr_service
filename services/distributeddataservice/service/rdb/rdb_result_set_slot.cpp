@@ -19,13 +19,14 @@
 #include <atomic>
 
 #include "log_print.h"
+#include "rdb_types.h"
 
 namespace OHOS::DistributedRdb {
 namespace {
 std::atomic<int32_t> g_openResultSets{ 0 };
 }
 
-RdbResultSetSlot RdbResultSetSlot::Reserve()
+std::pair<int32_t, RdbResultSetSlot> RdbResultSetSlot::Create()
 {
     RdbResultSetSlot slot;
     int32_t current = g_openResultSets.load();
@@ -35,7 +36,7 @@ RdbResultSetSlot RdbResultSetSlot::Reserve()
             break;
         }
     }
-    return slot;
+    return { slot.held_.load() ? RDB_OK : RDB_ERROR, std::move(slot) };
 }
 
 RdbResultSetSlot::~RdbResultSetSlot()

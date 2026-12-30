@@ -21,6 +21,7 @@
 
 #include "result_set.h"
 #include "rdb_errno.h"
+#include "rdb_result_set_slot.h"
 #include "store/cursor.h"
 #include "value_proxy.h"
 #include "store/general_value.h"
@@ -38,7 +39,7 @@ class RdbResultSetImpl final : public NativeRdb::ResultSet {
 public:
     using ValueProxy = DistributedData::ValueProxy;
     using ColumnType = NativeRdb::ColumnType;
-    explicit RdbResultSetImpl(std::shared_ptr<DistributedData::Cursor> resultSet);
+    explicit RdbResultSetImpl(std::shared_ptr<DistributedData::Cursor> resultSet, RdbResultSetSlot slot = {});
     ~RdbResultSetImpl() override {};
     int GetAllColumnNames(std::vector<std::string> &columnNames) override;
     int GetColumnCount(int &count) override;
@@ -107,6 +108,7 @@ RDB_UTILS_DISABLE_WARNING("-Wc99-designator")
     };
 RDB_UTILS_POP_WARNING
     std::shared_ptr<DistributedData::Cursor> resultSet_;
+    RdbResultSetSlot slot_;
     std::atomic<int32_t> current_ = -1;
     int32_t count_ = 0;
     std::vector<std::string> colNames_;

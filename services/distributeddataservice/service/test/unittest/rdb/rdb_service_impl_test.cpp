@@ -36,6 +36,7 @@
 #include "metadata/capability_meta_data.h"
 #include "metadata/bundle_version_meta_data.h"
 #include "metadata/meta_data_manager.h"
+#include "rdb_result_set_slot.h"
 #include "metadata/meta_data_saver.h"
 #include "metadata/special_channel_data.h"
 #include "metadata/store_debug_info.h"
@@ -377,6 +378,39 @@ HWTEST_F(RdbServiceImplTest, RemoteQuery001, TestSize.Level0)
     auto ret = service.RemoteQuery(param, deviceId, "", selectionArgs);
     EXPECT_EQ(ret.first, RDB_ERROR);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKeyWithoutPath(), false), true);
+}
+
+/**
+ * @tc.name: RemoteQuery_OpenResultSetsExhausted_RejectedWithRdbError
+ * @tc.desc: test RemoteQuery, rejected with RDB_ERROR before access validation when open result sets reach the
+ *           limit, and the admission recovers after the tokens are destroyed.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, RemoteQuery_OpenResultSetsExhausted_RejectedWithRdbError, TestSize.Level0)
+{
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = TEST_BUNDLE;
+    param.storeName_ = TEST_STORE;
+    param.hapName_ = "test/test";
+    std::vector<std::string> selectionArgs;
+    auto deviceId = DmAdapter::GetInstance().GetLocalDevice().uuid;
+
+    std::vector<RdbResultSetSlot> slots;
+    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
+        auto [code, slot] = RdbResultSetSlot::Create();
+        ASSERT_EQ(code, RDB_OK);
+        slots.push_back(std::move(slot));
+    }
+    auto ret = service.RemoteQuery(param, deviceId, "select * from test", selectionArgs);
+    EXPECT_EQ(ret.first, RDB_ERROR);
+    EXPECT_EQ(ret.second, nullptr);
+
+    slots.clear();
+    auto [code, slot] = RdbResultSetSlot::Create();
+    EXPECT_EQ(code, RDB_OK);
 }
 
 /**

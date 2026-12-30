@@ -30,7 +30,8 @@ namespace OHOS::DistributedRdb {
 using OHOS::DistributedData::GeneralError;
 using Cursor = OHOS::DistributedData::Cursor;
 using namespace OHOS::NativeRdb;
-RdbResultSetImpl::RdbResultSetImpl(std::shared_ptr<Cursor> resultSet) : resultSet_(std::move(resultSet))
+RdbResultSetImpl::RdbResultSetImpl(std::shared_ptr<Cursor> resultSet, RdbResultSetSlot slot)
+    : resultSet_(std::move(resultSet)), slot_(std::move(slot))
 {
     if (resultSet_ != nullptr) {
         count_ = resultSet_->GetCount();
@@ -298,6 +299,7 @@ bool RdbResultSetImpl::IsClosed() const
 int RdbResultSetImpl::Close()
 {
     std::unique_lock<std::shared_mutex> lock(mutex_);
+    slot_.Surrender();
     if (resultSet_ == nullptr) {
         ZLOGW("Result set has been closed.");
         return NativeRdb::E_OK;

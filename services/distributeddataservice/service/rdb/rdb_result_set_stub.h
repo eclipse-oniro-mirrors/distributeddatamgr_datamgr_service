@@ -21,16 +21,12 @@
 #include "irdb_result_set.h"
 #include "result_set.h"
 #include "rdb_result_set_impl.h"
-#include "rdb_result_set_slot.h"
 
 namespace OHOS::DistributedRdb {
 class RdbResultSetStub : public IRemoteStub<IRdbResultSet> {
 public:
     using Code = NativeRdb::RemoteResultSet::Code;
-    // The slot, when reserved by RdbResultSetSlot::Reserve, is given back after Close or when the object is
-    // destroyed, whichever happens first.
-    explicit RdbResultSetStub(std::shared_ptr<NativeRdb::ResultSet> resultSet, RdbResultSetSlot slot = {});
-    ~RdbResultSetStub() override = default;
+    explicit RdbResultSetStub(std::shared_ptr<NativeRdb::ResultSet> resultSet);
     int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override;
 
 private:
@@ -79,7 +75,6 @@ RDB_UTILS_DISABLE_WARNING("-Wc99-designator")
     };
 RDB_UTILS_POP_WARNING
     std::shared_ptr<NativeRdb::ResultSet> resultSet_;
-    RdbResultSetSlot slot_;
 };
 } // namespace OHOS::DistributedRdb
 #endif // DISTRIBUTED_RDB_RDB_RESULT_SET_STUB_H

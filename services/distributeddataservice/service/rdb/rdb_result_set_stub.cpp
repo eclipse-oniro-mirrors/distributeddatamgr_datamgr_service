@@ -23,8 +23,7 @@
 #include "log_print.h"
 
 namespace OHOS::DistributedRdb {
-RdbResultSetStub::RdbResultSetStub(std::shared_ptr<NativeRdb::ResultSet> resultSet, RdbResultSetSlot slot)
-    : resultSet_(std::move(resultSet)), slot_(std::move(slot))
+RdbResultSetStub::RdbResultSetStub(std::shared_ptr<NativeRdb::ResultSet> resultSet) : resultSet_(std::move(resultSet))
 {
 }
 
@@ -247,9 +246,6 @@ int32_t RdbResultSetStub::OnGetSize(MessageParcel &data, MessageParcel &reply)
 int32_t RdbResultSetStub::OnClose(MessageParcel &data, MessageParcel &reply)
 {
     int status = resultSet_->Close();
-    if (status == NativeRdb::E_OK) {
-        slot_.Surrender();
-    }
     if (!ITypesUtil::Marshal(reply, status)) {
         ZLOGE("Write status failed, status:%{public}d.", status);
         return -1;
