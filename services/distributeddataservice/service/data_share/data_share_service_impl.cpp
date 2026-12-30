@@ -1048,6 +1048,8 @@ int32_t DataShareServiceImpl::DataShareStatic::OnAppUninstall(const std::string 
     NativeRdb::RdbHelper::ClearCache();
     BundleMgrProxy::GetInstance()->Delete(bundleName, user, index);
     DBDelegate::EraseStoreCache(tokenId);
+    PublishedDataSubscriberManager::GetInstance().Delete(static_cast<uint32_t>(tokenId));
+    ProxyDataSubscriberManager::GetInstance().Delete(static_cast<uint32_t>(tokenId));
     return E_OK;
 }
 

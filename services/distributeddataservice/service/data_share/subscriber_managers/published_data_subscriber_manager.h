@@ -17,6 +17,8 @@
 #define DATASHARESERVICE_PUBLISHED_DATA_SUBSCRIBER_MANAGER_H
 
 #include <list>
+#include <map>
+#include <mutex>
 #include <string>
 
 #include "concurrent_map.h"
@@ -24,6 +26,7 @@
 #include "data_proxy_observer.h"
 #include "datashare_template.h"
 #include "executor_pool.h"
+#include "iremote_object.h"
 namespace OHOS::DataShare {
 struct PublishedDataKey {
     PublishedDataKey(const std::string &key, const std::string &bundle,
@@ -48,6 +51,7 @@ public:
         uint32_t firstCallerTokenId, int32_t userId);
     int Delete(const PublishedDataKey &key, uint32_t firstCallerTokenId);
     void Delete(uint32_t callerTokenId, uint32_t callerPid);
+    void Delete(uint32_t tokenId);
     int Disable(const PublishedDataKey &key, uint32_t firstCallerTokenId);
     int Enable(const PublishedDataKey &key, uint32_t firstCallerTokenId);
     void Emit(const std::vector<PublishedDataKey> &keys, int32_t userId, const std::string &ownerBundleName,
@@ -57,6 +61,8 @@ public:
 
     bool IsNotifyOnEnabled(const PublishedDataKey &key, uint32_t callerTokenId);
     void SetObserversNotifiedOnEnabled(const std::vector<PublishedDataKey> &keys);
+
+    void OnObserverDied(const sptr<IRemoteObject> &died);
 
 private:
     struct ObserverNode {
@@ -71,11 +77,27 @@ private:
         int32_t userId = 0;
     };
 
+    class ObserverDeathRecipient : public IRemoteObject::DeathRecipient {
+    public:
+        ObserverDeathRecipient() = default;
+        ~ObserverDeathRecipient() override = default;
+        void OnRemoteDied(const wptr<IRemoteObject> &object) override;
+    };
+
     PublishedDataSubscriberManager() = default;
     void PutInto(std::map<sptr<IDataProxyPublishedDataObserver>, std::vector<PublishedDataKey>> &,
         const std::vector<ObserverNode> &, const PublishedDataKey &, const sptr<IDataProxyPublishedDataObserver>,
         int32_t userId);
+    void RegisterObserverDeath(const sptr<IDataProxyPublishedDataObserver> &observer);
+    void UnregisterObserverDeath(const sptr<IDataProxyPublishedDataObserver> &observer);
+    void CountSubscriptions(uint32_t callerTokenId, uint64_t &callerCount, uint64_t &totalCount);
+    void ReportQuotaExceeded(const PublishedDataKey &key, uint32_t callerTokenId, uint64_t callerCount,
+        uint64_t totalCount);
     ConcurrentMap<PublishedDataKey, std::vector<ObserverNode>> publishedDataCache_;
+    std::mutex quotaMutex_;
+    std::mutex deathMutex_;
+    std::map<sptr<IRemoteObject>, uint32_t> observerRefs_;
+    sptr<ObserverDeathRecipient> deathRecipient_;
 };
 } // namespace OHOS::DataShare
 #endif // DATASHARESERVICE_PUBLISHED_DATA_SUBSCRIBER_MANAGER_H
