@@ -23,6 +23,7 @@
 
 #include "gtest/gtest.h"
 #include "log_print.h"
+#include "rdb_types.h"
 
 using namespace testing::ext;
 using namespace OHOS;
