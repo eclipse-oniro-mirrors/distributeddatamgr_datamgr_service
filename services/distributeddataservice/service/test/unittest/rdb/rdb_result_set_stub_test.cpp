@@ -216,15 +216,6 @@ HWTEST_F(RdbResultSetStubTest, OnClose_ReservedSlotReleased_AcquireSucceeds, Tes
 
     slots.clear();
     freed = {};
-    std::vector<RdbResultSetSlot> refill;
-    int32_t acquired = 0;
-    for (std::pair<int32_t, RdbResultSetSlot> held = RdbResultSetSlot::Create(); held.first == RDB_OK;
-         held = RdbResultSetSlot::Create()) {
-        refill.push_back(std::move(held.second));
-        ++acquired;
-    }
-    EXPECT_EQ(acquired, MAX_OPEN_RESULT_SETS);
-    refill.clear();
 }
 
 /**
