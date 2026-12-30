@@ -1376,7 +1376,8 @@ HWTEST_F(DataShareSubscriberManagersTest, Add_ReplaceObserver_UnregisterOldRegis
  * @tc.require: OHPSIRT-2026-097139 branch coverage
  * @tc.author: agent
  */
-HWTEST_F(DataShareSubscriberManagersTest, Add_QuotaFullOtherCallerSubscribesExistingKey_ReturnErrorKeepEntry, TestSize.Level1)
+HWTEST_F(DataShareSubscriberManagersTest, Add_QuotaFullOtherCallerSubscribesExistingKey_ReturnErrorKeepEntry,
+    TestSize.Level1)
 {
     ZLOGI("DataShareSubscriberManagersTest Add_QuotaFullOtherCallerSubscribesExistingKey_ReturnErrorKeepEntry start");
     PublishedDataSubscriberManager::GetInstance().Clear();
@@ -1598,7 +1599,8 @@ HWTEST_F(DataShareSubscriberManagersTest, Delete_TokenId_FirstCallerUninstall_Cl
  * @tc.require: OHPSIRT-2026-097139 branch coverage
  * @tc.author: agent
  */
-HWTEST_F(DataShareSubscriberManagersTest, ProxyAdd_QuotaFullResubscribeExistingKey_ReturnErrorKeepEntry, TestSize.Level1)
+HWTEST_F(DataShareSubscriberManagersTest, ProxyAdd_QuotaFullResubscribeExistingKey_ReturnErrorKeepEntry,
+    TestSize.Level1)
 {
     ZLOGI("DataShareSubscriberManagersTest ProxyAdd_QuotaFullResubscribeExistingKey_ReturnErrorKeepEntry start");
     ProxyDataSubscriberManager::GetInstance().Clear();
