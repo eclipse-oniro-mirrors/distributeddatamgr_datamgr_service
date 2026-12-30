@@ -105,6 +105,96 @@ HWTEST_F(GeneralValueTest, SetQueryNodesTest, TestSize.Level2)
 }
 
 /**
+ * @tc.name: GetExtraParamsNotFoundTest
+ * @tc.desc: GetExtraParams returns a monostate value for a missing key.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(GeneralValueTest, GetExtraParamsNotFoundTest, TestSize.Level2)
+{
+    ZLOGI("GeneralValueTest GetExtraParamsNotFoundTest begin.");
+    OHOS::DistributedRdb::RdbQuery query;
+    auto value = query.GetExtraParams("missingKey");
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(value));
+}
+
+/**
+ * @tc.name: SetExtraParamsTest
+ * @tc.desc: Set and get extra params by key with basic value types.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(GeneralValueTest, SetExtraParamsTest, TestSize.Level2)
+{
+    ZLOGI("GeneralValueTest SetExtraParamsTest begin.");
+    OHOS::DistributedRdb::RdbQuery query;
+    query.SetExtraParams("intKey", int64_t(42));
+    query.SetExtraParams("stringKey", std::string("value"));
+    query.SetExtraParams("boolKey", true);
+    query.SetExtraParams("doubleKey", 3.14);
+    query.SetExtraParams("nullKey", std::monostate());
+    EXPECT_EQ(std::get<int64_t>(query.GetExtraParams("intKey")), 42);
+    EXPECT_EQ(std::get<std::string>(query.GetExtraParams("stringKey")), "value");
+    EXPECT_EQ(std::get<bool>(query.GetExtraParams("boolKey")), true);
+    EXPECT_DOUBLE_EQ(std::get<double>(query.GetExtraParams("doubleKey")), 3.14);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(query.GetExtraParams("nullKey")));
+}
+
+/**
+ * @tc.name: SetExtraParamsGraphTest
+ * @tc.desc: Set and get extra params by key holding vertex, edge and path values.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(GeneralValueTest, SetExtraParamsGraphTest, TestSize.Level2)
+{
+    ZLOGI("GeneralValueTest SetExtraParamsGraphTest begin.");
+    OHOS::DistributedRdb::RdbQuery query;
+    Vertex vertex{ "v1", "person", { { "name", "alice" }, { "age", int64_t(30) } } };
+    Edge edge{ "e1", "knows", "v1", "v2",
+        { { "since", "2020" }, { "weights", std::vector<int64_t>{ 1, 2, 3 } } } };
+    Path path;
+    path.nodes = { vertex, edge, Vertex{ "v2", "person", {} } };
+    query.SetExtraParams("vertex", vertex);
+    query.SetExtraParams("edge", edge);
+    query.SetExtraParams("path", path);
+    auto vertexResult = std::get<Vertex>(query.GetExtraParams("vertex"));
+    EXPECT_EQ(vertexResult.id, "v1");
+    EXPECT_EQ(vertexResult.label, "person");
+    EXPECT_EQ(std::get<std::string>(vertexResult.properties.at("name")), "alice");
+    EXPECT_EQ(std::get<int64_t>(vertexResult.properties.at("age")), 30);
+    auto edgeResult = std::get<Edge>(query.GetExtraParams("edge"));
+    EXPECT_EQ(edgeResult.sourceId, "v1");
+    EXPECT_EQ(edgeResult.targetId, "v2");
+    EXPECT_EQ(std::get<std::string>(edgeResult.properties.at("since")), "2020");
+    EXPECT_EQ(std::get<std::vector<int64_t>>(edgeResult.properties.at("weights")),
+        (std::vector<int64_t>{ 1, 2, 3 }));
+    auto pathResult = std::get<Path>(query.GetExtraParams("path"));
+    EXPECT_EQ(pathResult.nodes.size(), 3);
+    EXPECT_TRUE(std::holds_alternative<Vertex>(pathResult.nodes[0]));
+    EXPECT_TRUE(std::holds_alternative<Edge>(pathResult.nodes[1]));
+    EXPECT_TRUE(std::holds_alternative<Vertex>(pathResult.nodes[2]));
+    EXPECT_EQ(std::get<Vertex>(pathResult.nodes[2]).id, "v2");
+}
+
+/**
+ * @tc.name: SetExtraParamsOverwriteTest
+ * @tc.desc: Setting an existing key overwrites only that key, other keys are kept.
+ * @tc.type: FUNC
+ * @tc.require:
+ */
+HWTEST_F(GeneralValueTest, SetExtraParamsOverwriteTest, TestSize.Level2)
+{
+    ZLOGI("GeneralValueTest SetExtraParamsOverwriteTest begin.");
+    OHOS::DistributedRdb::RdbQuery query;
+    query.SetExtraParams("key1", std::string("first"));
+    query.SetExtraParams("key2", int64_t(7));
+    query.SetExtraParams("key1", std::string("second"));
+    EXPECT_EQ(std::get<std::string>(query.GetExtraParams("key1")), "second");
+    EXPECT_EQ(std::get<int64_t>(query.GetExtraParams("key2")), 7);
+}
+
+/**
 * @tc.name: GetMixModeTest
 * @tc.desc: get mix mode
 * @tc.type: FUNC

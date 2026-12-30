@@ -108,7 +108,7 @@ private:
     };
     static Stores GetUnblockedStores(std::map<std::string, Delegate> &delegates, const std::string &storeKey);
     static constexpr uint32_t DEFAULT_INTERVAL = 60 * 1000;
-    static constexpr int32_t MAX_CREATOR_NUM = 30;
+    static constexpr int32_t MAX_CREATOR_NUM = 40;
 
     uint32_t garbageInterval_ = DEFAULT_INTERVAL;
     std::shared_ptr<Executor> executor_;
