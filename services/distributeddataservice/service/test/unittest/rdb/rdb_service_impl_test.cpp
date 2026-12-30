@@ -32,6 +32,7 @@
 #include "directory/directory_manager.h"
 #include "eventcenter/event_center.h"
 #include "ipc_skeleton.h"
+#include "message_parcel.h"
 #include "metadata/appid_meta_data.h"
 #include "metadata/capability_meta_data.h"
 #include "metadata/bundle_version_meta_data.h"
@@ -107,6 +108,21 @@ public:
     void Dealloc(void *) override
     {
     }
+};
+
+// Test-only probe: overrides RegisterMatrix to capture the optional interval parsed by the stub.
+class RegisterMatrixProbeService : public RdbServiceImpl {
+public:
+    int32_t RegisterMatrix(const RdbSyncerParam &param, OHOS::DistributedRdb::MatrixFileInfo &fileInfo,
+        uint32_t autoSyncIntervalMs = 0) override
+    {
+        (void)fileInfo;
+        capturedInterval_ = autoSyncIntervalMs;
+        capturedStoreName_ = param.storeName_;
+        return RDB_OK;
+    }
+    uint32_t capturedInterval_ = 0;
+    std::string capturedStoreName_;
 };
 
 std::shared_ptr<DBStoreMock> RdbServiceImplTest::dbStoreMock_ = std::make_shared<DBStoreMock>();
@@ -5431,6 +5447,175 @@ HWTEST_F(RdbServiceImplTest, CreateMatrixFile002, TestSize.Level0)
     EXPECT_EQ(fileInfo.matrixFilePath,
         std::string(OHOS::DistributedData::MatrixFileInfo::MATRIX_FILE_PATH) + matrixFileName);
     EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(matrixFileName, true), true);
+}
+
+/**
+ * @tc.name: CreateMatrixFile_AutoSyncInterval_Test
+ * @tc.desc: CreateMatrixFile with a non-zero interval forwards it through the CREATE_MATRIX_FILE CloudEvent.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, CreateMatrixFile_AutoSyncInterval_Test, TestSize.Level0)
+{
+    std::string matrixFileName = OHOS::DistributedData::MatrixFileInfo::GenerateMatrixFileName(metaData_);
+    OHOS::DistributedData::MatrixFileInfo matrixFileInfo;
+    matrixFileInfo.fullSyncOffset = 1;
+    ASSERT_EQ(MetaDataManager::GetInstance().SaveMeta(matrixFileName, matrixFileInfo, true), true);
+
+    uint32_t capturedInterval = 0;
+    int32_t eventCount = 0;
+    EventCenter::GetInstance().Subscribe(CloudEvent::CREATE_MATRIX_FILE, [&capturedInterval, &eventCount](
+        const Event &event) {
+        auto &cloudEvent = static_cast<const CloudEvent &>(event);
+        capturedInterval = cloudEvent.GetAutoSyncIntervalMs();
+        eventCount++;
+    });
+
+    RdbServiceImpl service;
+    DistributedRdb::MatrixFileInfo fileInfo;
+    int32_t result = service.CreateMatrixFile(metaData_, fileInfo, 500);
+
+    EventCenter::GetInstance().Unsubscribe(CloudEvent::CREATE_MATRIX_FILE);
+    EXPECT_EQ(result, RDB_OK);
+    EXPECT_EQ(eventCount, 1);
+    EXPECT_EQ(capturedInterval, 500u);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(matrixFileName, true), true);
+}
+
+/**
+ * @tc.name: CreateMatrixFile_AutoSyncIntervalDefault_Test
+ * @tc.desc: CreateMatrixFile without interval uses the default 0 in the CREATE_MATRIX_FILE CloudEvent.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, CreateMatrixFile_AutoSyncIntervalDefault_Test, TestSize.Level0)
+{
+    std::string matrixFileName = OHOS::DistributedData::MatrixFileInfo::GenerateMatrixFileName(metaData_);
+    OHOS::DistributedData::MatrixFileInfo matrixFileInfo;
+    matrixFileInfo.fullSyncOffset = 2;
+    ASSERT_EQ(MetaDataManager::GetInstance().SaveMeta(matrixFileName, matrixFileInfo, true), true);
+
+    uint32_t capturedInterval = 100; // preset non-zero to prove the default path resets semantics
+    int32_t eventCount = 0;
+    EventCenter::GetInstance().Subscribe(CloudEvent::CREATE_MATRIX_FILE, [&capturedInterval, &eventCount](
+        const Event &event) {
+        auto &cloudEvent = static_cast<const CloudEvent &>(event);
+        capturedInterval = cloudEvent.GetAutoSyncIntervalMs();
+        eventCount++;
+    });
+
+    RdbServiceImpl service;
+    DistributedRdb::MatrixFileInfo fileInfo;
+    int32_t result = service.CreateMatrixFile(metaData_, fileInfo);
+
+    EventCenter::GetInstance().Unsubscribe(CloudEvent::CREATE_MATRIX_FILE);
+    EXPECT_EQ(result, RDB_OK);
+    EXPECT_EQ(eventCount, 1);
+    EXPECT_EQ(capturedInterval, 0u);
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(matrixFileName, true), true);
+}
+
+/**
+ * @tc.name: RegisterMatrix_DefaultInterval_Test
+ * @tc.desc: RegisterMatrix 2-arg overload (default interval 0) compiles and keeps the access-failure branch.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, RegisterMatrix_DefaultInterval_Test, TestSize.Level0)
+{
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKey(), metaData_, true), true);
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = metaData_.bundleName;
+    param.storeName_ = metaData_.storeId;
+    param.tokenIds_ = { 123 };
+    param.uids_ = { 123 };
+    param.permissionNames_ = {};
+
+    DistributedRdb::MatrixFileInfo fileInfo;
+    int32_t result = service.RegisterMatrix(param, fileInfo);
+    EXPECT_EQ(result, RDB_ERROR);
+
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKey(), true), true);
+}
+
+/**
+ * @tc.name: RegisterMatrix_WithInterval_Test
+ * @tc.desc: RegisterMatrix 3-arg overload accepts an explicit interval and keeps the access-failure branch.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, RegisterMatrix_WithInterval_Test, TestSize.Level0)
+{
+    EXPECT_EQ(MetaDataManager::GetInstance().SaveMeta(metaData_.GetKey(), metaData_, true), true);
+    RdbServiceImpl service;
+    RdbSyncerParam param;
+    param.bundleName_ = metaData_.bundleName;
+    param.storeName_ = metaData_.storeId;
+    param.tokenIds_ = { 123 };
+    param.uids_ = { 123 };
+    param.permissionNames_ = {};
+
+    DistributedRdb::MatrixFileInfo fileInfo;
+    int32_t result = service.RegisterMatrix(param, fileInfo, 500);
+    EXPECT_EQ(result, RDB_ERROR);
+
+    EXPECT_EQ(MetaDataManager::GetInstance().DelMeta(metaData_.GetKey(), true), true);
+}
+
+/**
+ * @tc.name: OnRegisterMatrix_MissingInterval_Test
+ * @tc.desc: OnRegisterMatrix with a parcel lacking the trailing interval is rejected as invalid data and never
+ *           reaches RegisterMatrix.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRegisterMatrix_MissingInterval_Test, TestSize.Level0)
+{
+    RegisterMatrixProbeService service;
+    RdbSyncerParam param;
+    param.bundleName_ = "bundleName";
+    param.storeName_ = "storeName";
+    MessageParcel data;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param));
+    MessageParcel reply;
+
+    int32_t ret = service.OnRegisterMatrix(data, reply);
+
+    EXPECT_EQ(ret, IPC_STUB_INVALID_DATA_ERR);
+    EXPECT_EQ(service.capturedStoreName_, "");
+}
+
+/**
+ * @tc.name: OnRegisterMatrix_WithInterval_Test
+ * @tc.desc: OnRegisterMatrix with a trailing interval field parses it and forwards it to RegisterMatrix.
+ * @tc.type: FUNC
+ * @tc.require:
+ * @tc.author: agent
+ */
+HWTEST_F(RdbServiceImplTest, OnRegisterMatrix_WithInterval_Test, TestSize.Level0)
+{
+    RegisterMatrixProbeService service;
+    RdbSyncerParam param;
+    param.bundleName_ = "bundleName";
+    param.storeName_ = "storeName";
+    MessageParcel data;
+    ASSERT_TRUE(ITypesUtil::Marshal(data, param, 500u));
+    MessageParcel reply;
+
+    int32_t ret = service.OnRegisterMatrix(data, reply);
+
+    EXPECT_EQ(ret, RDB_OK);
+    EXPECT_EQ(service.capturedInterval_, 500u);
+    EXPECT_EQ(service.capturedStoreName_, "storeName");
+    int32_t status = -1;
+    EXPECT_TRUE(ITypesUtil::Unmarshal(reply, status));
+    EXPECT_EQ(status, RDB_OK);
 }
 
 /**
