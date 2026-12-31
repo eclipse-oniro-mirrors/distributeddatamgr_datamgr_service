@@ -16,10 +16,16 @@
 
 #include "rdb_result_set_stub.h"
 
+#include <atomic>
+#include <functional>
+#include <thread>
+#include <vector>
+
 #include "gtest/gtest.h"
 #include "log_print.h"
 #include "message_parcel.h"
 #include "rdb_result_set_impl.h"
+#include "rdb_result_set_slot.h"
 #include "securec.h"
 #include "store/cursor.h"
 
@@ -145,5 +151,173 @@ HWTEST_F(RdbResultSetStubTest, RdbResultSetStub, TestSize.Level1)
         EXPECT_EQ(ret, 0);
     }
 }
+
+/**
+* @tc.name: OnClose_ReservedSlotReleased_AcquireSucceeds
+* @tc.desc: OnClose releases the slot held by the result set so a new result set can be created, and destroying
+*           the closed result set does not release the slot a second time.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: agent
+*/
+HWTEST_F(RdbResultSetStubTest, OnClose_ReservedSlotReleased_AcquireSucceeds, TestSize.Level1)
+{
+    std::shared_ptr<DistributedData::Cursor> dbResultSet;
+    auto [code, slot] = RdbResultSetSlot::Create();
+    ASSERT_EQ(code, RDB_OK);
+    auto result = std::make_shared<RdbResultSetImpl>(dbResultSet, std::move(slot));
+    std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result);
+    std::vector<RdbResultSetSlot> slots;
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
+        auto [heldCode, held] = RdbResultSetSlot::Create();
+        ASSERT_EQ(heldCode, RDB_OK);
+        slots.push_back(std::move(held));
+    }
+    EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+
+    MessageParcel request;
+    request.WriteInterfaceToken(INTERFACE_TOKEN);
+    MessageParcel reply;
+    MessageOption option;
+    EXPECT_EQ(rdbResultSetStub->OnRemoteRequest(RdbResultSetStub::Code::CMD_CLOSE, request, reply, option), 0);
+    int32_t status = -1;
+    EXPECT_TRUE(reply.ReadInt32(status));
+    EXPECT_EQ(status, 0);
+
+    auto [freedCode, freed] = RdbResultSetSlot::Create();
+    EXPECT_EQ(freedCode, RDB_OK);
+    EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+
+    rdbResultSetStub = nullptr;
+    result = nullptr;
+    EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+
+    slots.clear();
+    freed = {};
+}
+
+/**
+* @tc.name: Destructor_ReservedSlotNotClosed_SlotReleased
+* @tc.desc: Result set destruction releases exactly the reserved slot when the caller never sends Close: the
+*           counter is full while the result set is alive and exactly one slot comes back after it is destroyed.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: agent
+*/
+HWTEST_F(RdbResultSetStubTest, Destructor_ReservedSlotNotClosed_SlotReleased, TestSize.Level1)
+{
+    std::shared_ptr<DistributedData::Cursor> dbResultSet;
+    std::vector<RdbResultSetSlot> slots;
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
+        auto [heldCode, held] = RdbResultSetSlot::Create();
+        ASSERT_EQ(heldCode, RDB_OK);
+        slots.push_back(std::move(held));
+    }
+    {
+        auto [code, slot] = RdbResultSetSlot::Create();
+        ASSERT_EQ(code, RDB_OK);
+        auto result = std::make_shared<RdbResultSetImpl>(dbResultSet, std::move(slot));
+        std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result);
+        EXPECT_NE(rdbResultSetStub, nullptr);
+        EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+    }
+    auto [freedCode, freed] = RdbResultSetSlot::Create();
+    EXPECT_EQ(freedCode, RDB_OK);
+    EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+
+    slots.clear();
+    freed = {};
+}
+
+/**
+* @tc.name: OnClose_UnreservedSlot_NotCounted
+* @tc.desc: A result set created without a reserved slot never changes the open result set count.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: agent
+*/
+HWTEST_F(RdbResultSetStubTest, OnClose_UnreservedSlot_NotCounted, TestSize.Level1)
+{
+    std::shared_ptr<DistributedData::Cursor> dbResultSet;
+    auto result = std::make_shared<RdbResultSetImpl>(dbResultSet);
+    std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result);
+    std::vector<RdbResultSetSlot> slots;
+    for (int32_t i = 0; i < MAX_OPEN_RESULT_SETS; ++i) {
+        auto [heldCode, held] = RdbResultSetSlot::Create();
+        ASSERT_EQ(heldCode, RDB_OK);
+        slots.push_back(std::move(held));
+    }
+
+    MessageParcel request;
+    request.WriteInterfaceToken(INTERFACE_TOKEN);
+    MessageParcel reply;
+    MessageOption option;
+    EXPECT_EQ(rdbResultSetStub->OnRemoteRequest(RdbResultSetStub::Code::CMD_CLOSE, request, reply, option), 0);
+    rdbResultSetStub = nullptr;
+    result = nullptr;
+    EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+    slots.clear();
+}
+
+namespace {
+// Wait for the start flag and then close the stub; runs on the closer threads.
+void CloseStubWhenStarted(std::shared_ptr<RdbResultSetStub> rdbResultSetStub, const std::atomic<bool> &go)
+{
+    while (!go.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    MessageParcel request;
+    request.WriteInterfaceToken(INTERFACE_TOKEN);
+    MessageParcel reply;
+    MessageOption option;
+    rdbResultSetStub->OnRemoteRequest(RdbResultSetStub::Code::CMD_CLOSE, request, reply, option);
+}
+
+} // namespace
+
+/**
+* @tc.name: OnClose_ConcurrentCloseSameStub_SlotReleasedOnce
+* @tc.desc: Closing the same stub concurrently from two threads releases exactly one slot, so at most one new
+*           reservation succeeds while other slots are held.
+* @tc.type: FUNC
+* @tc.require:
+* @tc.author: agent
+*/
+HWTEST_F(RdbResultSetStubTest, OnClose_ConcurrentCloseSameStub_SlotReleasedOnce, TestSize.Level1)
+{
+    std::shared_ptr<DistributedData::Cursor> dbResultSet;
+    std::vector<RdbResultSetSlot> slots;
+    for (int32_t i = 1; i < MAX_OPEN_RESULT_SETS; ++i) {
+        auto [heldCode, held] = RdbResultSetSlot::Create();
+        ASSERT_EQ(heldCode, RDB_OK);
+        slots.push_back(std::move(held));
+    }
+
+    constexpr int32_t rounds = 50;
+    constexpr int32_t closerCount = 2;
+    for (int32_t round = 0; round < rounds; ++round) {
+        auto [code, slot] = RdbResultSetSlot::Create();
+        ASSERT_EQ(code, RDB_OK);
+        auto result = std::make_shared<RdbResultSetImpl>(dbResultSet, std::move(slot));
+        std::shared_ptr<RdbResultSetStub> rdbResultSetStub = std::make_shared<RdbResultSetStub>(result);
+        std::atomic<bool> go{ false };
+        std::vector<std::thread> closers;
+        for (int32_t i = 0; i < closerCount; ++i) {
+            closers.emplace_back(CloseStubWhenStarted, rdbResultSetStub, std::cref(go));
+        }
+        go.store(true, std::memory_order_release);
+        for (auto &closer : closers) {
+            closer.join();
+        }
+        auto [releasedCode, released] = RdbResultSetSlot::Create();
+        EXPECT_EQ(releasedCode, RDB_OK);
+        EXPECT_NE(RdbResultSetSlot::Create().first, RDB_OK);
+        released = {};
+        rdbResultSetStub = nullptr;
+        result = nullptr;
+    }
+    slots.clear();
+}
+
 } // namespace DistributedRDBTest
 } // namespace OHOS::Test

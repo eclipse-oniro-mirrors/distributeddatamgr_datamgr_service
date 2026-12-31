@@ -53,6 +53,7 @@ ohos_source_set("distributeddata_rdb") {
     "rdb_notifier_proxy.cpp",
     "rdb_query.cpp",
     "rdb_result_set_impl.cpp",
+    "rdb_result_set_slot.cpp",
     "rdb_result_set_stub.cpp",
     "rdb_schema_config.cpp",
     "rdb_service_impl.cpp",

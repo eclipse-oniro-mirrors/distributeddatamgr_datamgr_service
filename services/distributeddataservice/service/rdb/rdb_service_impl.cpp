@@ -548,6 +548,15 @@ RdbServiceImpl::DetailAsync RdbServiceImpl::GetCallbacks(uint32_t tokenId, const
 std::pair<int32_t, std::shared_ptr<RdbServiceImpl::ResultSet>> RdbServiceImpl::RemoteQuery(const RdbSyncerParam &param,
     const std::string &device, const std::string &sql, const std::vector<std::string> &selectionArgs)
 {
+    auto [code, slot] = RdbResultSetSlot::Create();
+    if (code != RDB_OK) {
+        ZLOGW("Open result sets reached limit:%{public}d, bundleName:%{public}s, storeName:%{public}s",
+            MAX_OPEN_RESULT_SETS, param.bundleName_.c_str(), Anonymous::Change(param.storeName_).c_str());
+        RdbHiViewAdapter::GetInstance().ReportRdbFault({ REMOTE_QUERY, REMOTE_QUERY_RESULT_SET_LIMIT,
+            param.bundleName_,
+            "remote query rejected, open result sets limit " + std::to_string(MAX_OPEN_RESULT_SETS) });
+        return { RDB_ERROR, nullptr };
+    }
     if (!IsValidParam(param) || !IsValidAccess(param.bundleName_, param.storeName_)) {
         ZLOGE("bundleName:%{public}s, storeName:%{public}s. Permission error", param.bundleName_.c_str(),
             Anonymous::Change(param.storeName_).c_str());
@@ -578,7 +587,7 @@ std::pair<int32_t, std::shared_ptr<RdbServiceImpl::ResultSet>> RdbServiceImpl::R
     if (errCode != GeneralError::E_OK) {
         return { RDB_ERROR, nullptr };
     }
-    return { RDB_OK, std::make_shared<RdbResultSetImpl>(cursor) };
+    return { RDB_OK, std::make_shared<RdbResultSetImpl>(cursor, std::move(slot)) };
 }
 
 int32_t RdbServiceImpl::Sync(const RdbSyncerParam &param, const Option &option, const PredicatesMemo &predicates,
