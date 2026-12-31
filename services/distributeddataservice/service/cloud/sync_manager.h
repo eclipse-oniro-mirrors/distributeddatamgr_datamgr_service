@@ -30,6 +30,7 @@
 #include "cloud/sync_strategy.h"
 #include "cloud_types.h"
 #include "concurrent_map.h"
+#include "dfx/cloud_sync_stat_adapter.h"
 #include "dfx/radar_reporter.h"
 #include "eventcenter/event.h"
 #include "executor_pool.h"
@@ -40,6 +41,8 @@
 #include "thermal_state/thermal_state_monitor.h"
 #include "cloud/cloud_sync_utils.h"
 #include "utils/ref_count.h"
+
+#include <chrono>
 
 namespace OHOS::CloudData {
 class SyncManager : public std::enable_shared_from_this<SyncManager> {
@@ -225,8 +228,17 @@ private:
     void UpdateStartSyncInfo(const CloudSyncInfos &cloudSyncInfos);
     void UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId, int32_t code,
         const std::string &message = "");
+    struct SyncCallbackContext {
+        StoreInfo storeInfo;
+        int32_t triggerMode = 0;
+        std::string prepareTraceId;
+        int32_t user = 0;
+        std::chrono::steady_clock::time_point startTime;
+    };
     std::function<void(const DistributedData::GenDetails &result)> GetCallback(const GenAsync &async,
-        const StoreInfo &storeInfo, int32_t triggerMode, const std::string &prepareTraceId, int32_t user);
+        const SyncCallbackContext &ctx);
+    std::function<void(int32_t, const std::string &)> GetExCallback(const GenAsync &async, GenDetails details,
+        StoreInfo storeInfo, std::string prepareTraceId, int32_t triggerMode);
     std::function<void()> GetPostEventTask(const std::vector<SchemaMeta> &schemas, CloudInfo &cloud, SyncInfo &info,
         bool retry, const TraceIds &traceIds);
     struct SyncSchemaContext {
@@ -240,8 +252,8 @@ private:
     void DoExceptionalCallback(const GenAsync &async, GenDetails &details, const StoreInfo &storeInfo,
         const ReportParam &param);
     bool InitDefaultUser(int32_t &user, const std::string &bundleName);
-    std::function<void(const DistributedData::GenDetails &result)> RetryCallback(const StoreInfo &storeInfo,
-        Retryer retryer, int32_t triggerMode, const std::string &prepareTraceId, int32_t user);
+    std::function<void(const DistributedData::GenDetails &result)> RetryCallback(Retryer retryer,
+        const SyncCallbackContext &ctx);
     void BatchUpdateFinishState(const CloudSyncInfos &cloudSyncInfos, int32_t code);
     bool NeedSaveSyncInfo(const QueryKey &queryKey);
     void StartCloudSync(const DistributedData::SyncEvent &evt, const StoreMetaData &meta,
@@ -271,6 +283,7 @@ private:
         int32_t errorCode;
         std::string reason;
         std::string traceId;
+        int32_t triggerMode = 0;
     };
     void HandleSyncError(const ErrorContext &context);
 

@@ -602,7 +602,7 @@ int32_t RdbServiceImpl::Sync(const RdbSyncerParam &param, const Option &option, 
     }
     if (option.mode < DistributedData::GeneralStore::CLOUD_END &&
         option.mode >= DistributedData::GeneralStore::CLOUD_BEGIN) {
-        DoCloudSync(meta, option, predicates);
+        DoCloudSync(meta, option, predicates, static_cast<int32_t>(DistributedData::MODE_DEFAULT));
         return RDB_OK;
     }
 
@@ -877,7 +877,7 @@ void RdbServiceImpl::DoCompensateSync(const BindEvent &event)
 }
 
 void RdbServiceImpl::DoCloudSync(const StoreMetaData &metaData, const RdbService::Option &option,
-    const PredicatesMemo &predicates)
+    const PredicatesMemo &predicates, int32_t triggerMode)
 {
     StoreInfo storeInfo = GetStoreInfoEx(metaData);
     std::shared_ptr<RdbQuery> query = nullptr;
@@ -895,6 +895,7 @@ void RdbServiceImpl::DoCloudSync(const StoreMetaData &metaData, const RdbService
                         : (option.isAutoSync ? GeneralStore::AUTO_SYNC_MODE : GeneralStore::MANUAL_SYNC_MODE);
     auto mixMode = static_cast<int32_t>(GeneralStore::MixMode(option.mode, highMode));
     SyncParam syncParam = { mixMode, 0, option.isCompensation };
+    syncParam.triggerMode = triggerMode;
     syncParam.asyncDownloadAsset = metaData.asyncDownloadAsset;
     syncParam.isDownloadOnly = option.isDownloadOnly;
     syncParam.isEnablePredicate = option.isEnablePredicate;
@@ -2212,7 +2213,7 @@ void RdbServiceImpl::OnCloudDataChange(const StoreMetaData &metaData, const RdbC
 
     PredicatesMemo predicates;
     predicates.tables_ = std::move(tables);
-    DoCloudSync(metaData, option, predicates);
+    DoCloudSync(metaData, option, predicates, static_cast<int32_t>(DistributedData::MODE_DATA_CHANGE));
 }
 
 void RdbServiceImpl::OnSearchableChange(const StoreMetaData &metaData, const RdbNotifyConfig &config,

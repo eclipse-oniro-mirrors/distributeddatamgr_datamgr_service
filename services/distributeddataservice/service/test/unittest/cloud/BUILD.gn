@@ -37,6 +37,7 @@ ohos_unittest("CloudDataTest") {
     "${data_service_path}/service/cloud/cloud_service_stub.cpp",
     "${data_service_path}/service/cloud/cloud_types_util.cpp",
     "${data_service_path}/service/cloud/cloud_value_util.cpp",
+    "${data_service_path}/service/cloud/dfx/cloud_sync_stat_adapter.cpp",
     "${data_service_path}/service/cloud/sync_config.cpp",
     "${data_service_path}/service/cloud/sync_manager.cpp",
     "${data_service_path}/service/cloud/sync_strategies/network_sync_strategy.cpp",
@@ -55,6 +56,7 @@ ohos_unittest("CloudDataTest") {
     "googletest:gtest",
     "hicollie:libhicollie",
     "hilog:libhilog",
+    "hisysevent:libhisysevent",
     "ipc:ipc_single",
     "json:nlohmann_json_static",
     "kv_store:distributeddata_inner",
@@ -101,6 +103,7 @@ ohos_unittest("CloudDataMockTest") {
     "${data_service_path}/service/cloud/cloud_service_stub.cpp",
     "${data_service_path}/service/cloud/cloud_types_util.cpp",
     "${data_service_path}/service/cloud/cloud_value_util.cpp",
+    "${data_service_path}/service/cloud/dfx/cloud_sync_stat_adapter.cpp",
     "${data_service_path}/service/cloud/sync_config.cpp",
     "${data_service_path}/service/cloud/sync_manager.cpp",
     "${data_service_path}/service/cloud/sync_strategies/network_sync_strategy.cpp",
@@ -133,6 +136,7 @@ ohos_unittest("CloudDataMockTest") {
     "googletest:gtest",
     "hicollie:libhicollie",
     "hilog:libhilog",
+    "hisysevent:libhisysevent",
     "ipc:ipc_single",
     "json:nlohmann_json_static",
     "kv_store:distributeddata_inner",
@@ -158,6 +162,7 @@ ohos_unittest("CloudServiceImplTest") {
     "${data_service_path}/service/cloud/cloud_service_stub.cpp",
     "${data_service_path}/service/cloud/cloud_types_util.cpp",
     "${data_service_path}/service/cloud/cloud_value_util.cpp",
+    "${data_service_path}/service/cloud/dfx/cloud_sync_stat_adapter.cpp",
     "${data_service_path}/service/cloud/sync_config.cpp",
     "${data_service_path}/service/cloud/sync_manager.cpp",
     "${data_service_path}/service/cloud/sync_strategies/network_sync_strategy.cpp",
@@ -177,6 +182,7 @@ ohos_unittest("CloudServiceImplTest") {
     "googletest:gtest",
     "hicollie:libhicollie",
     "hilog:libhilog",
+    "hisysevent:libhisysevent",
     "ipc:ipc_single",
     "json:nlohmann_json_static",
     "kv_store:distributeddata_inner",
@@ -269,6 +275,7 @@ ohos_unittest("SyncManagerTest") {
     "${data_service_path}/service/cloud/cloud_service_stub.cpp",
     "${data_service_path}/service/cloud/cloud_types_util.cpp",
     "${data_service_path}/service/cloud/cloud_value_util.cpp",
+    "${data_service_path}/service/cloud/dfx/cloud_sync_stat_adapter.cpp",
     "${data_service_path}/service/cloud/sync_config.cpp",
     "${data_service_path}/service/cloud/sync_manager.cpp",
     "${data_service_path}/service/cloud/sync_strategies/network_sync_strategy.cpp",
@@ -289,6 +296,7 @@ ohos_unittest("SyncManagerTest") {
     "googletest:gtest",
     "hicollie:libhicollie",
     "hilog:libhilog",
+    "hisysevent:libhisysevent",
     "ipc:ipc_single",
     "json:nlohmann_json_static",
     "kv_store:distributeddata_inner",
@@ -316,6 +324,49 @@ ohos_unittest("SyncManagerTest") {
   cflags_cc = cflags
 }
 
+ohos_unittest("CloudSyncStatAdapterTest") {
+  sanitize = {
+    cfi = true
+    cfi_cross_dso = true
+    debug = false
+    blocklist = "${datamgr_service_path}/cfi_blocklist.txt"
+  }
+
+  module_out_path = module_output_path
+
+  sources = [
+    "${data_service_path}/service/cloud/dfx/cloud_sync_stat_adapter.cpp",
+    "cloud_sync_stat_adapter_test.cpp",
+  ]
+
+  include_dirs = [
+    "${data_service_path}/service/cloud/dfx",
+    "${data_service_path}/framework/include",
+  ]
+
+  configs = [ "//foundation/distributeddatamgr/datamgr_service/services/distributeddataservice/service/test:module_private_config" ]
+
+  external_deps = [
+    "c_utils:utils",
+    "googletest:gtest",
+    "googletest:gtest_main",
+    "hilog:libhilog",
+    "hisysevent:libhisysevent",
+    "kv_store:distributeddata_inner",
+    "kv_store:distributeddb",
+  ]
+
+  deps = [
+    "${data_service_path}/framework:distributeddatasvcfwk",
+  ]
+
+  cflags = [
+    "-fno-access-control",
+  ]
+
+  cflags_cc = cflags
+}
+
 ###############################################################################
 # Cloud Test Collection Group
 ###############################################################################
@@ -326,6 +377,7 @@ group("unittests") {
     ":CloudDataMockTest",
     ":CloudDataTest",
     ":CloudServiceImplTest",
+    ":CloudSyncStatAdapterTest",
     ":CloudTest",
     ":SchemaMetaCompatibleTest",
     ":SyncManagerTest",

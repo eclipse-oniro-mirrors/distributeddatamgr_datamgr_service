@@ -287,6 +287,7 @@ int32_t SyncManager::Bind(std::shared_ptr<ExecutorPool> executor)
     }
     executor_ = executor;
     SubscribeThermalMonitor();
+    CloudSyncStatAdapter::GetInstance().SetThreadPool(executor);
     return E_OK;
 }
 
@@ -393,7 +394,8 @@ void SyncManager::ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &clou
     std::string traceId = ctx.traceIds.count(bundleName) ? ctx.traceIds.at(bundleName) : "";
     if (!cloud.IsOn(bundleName)) {
         HandleSyncError({ cloud, bundleName, "", ctx.syncId, E_CLOUD_DISABLED,
-            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "!IsOn:" + bundleName), traceId });
+            CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "!IsOn:" + bundleName), traceId,
+            info.triggerMode_ });
         return;
     }
     for (const auto &database : schema.databases) {
@@ -401,7 +403,7 @@ void SyncManager::ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &clou
             HandleSyncError(
                 { cloud, bundleName, database.name, ctx.syncId, E_CLOUD_DISABLED,
                     CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED,
-                        "!Contains:" + database.name), traceId });
+                        "!Contains:" + database.name), traceId, info.triggerMode_ });
             continue;
         }
         StoreInfo storeInfo = { 0, bundleName, database.name, cloud.apps[bundleName].instanceId, info.user_,
@@ -411,7 +413,8 @@ void SyncManager::ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &clou
             ZLOGW("Verification strategy failed, status:%{public}d. %{public}d:%{public}s:%{public}s", status,
                 storeInfo.user, storeInfo.bundleName.c_str(), Anonymous::Change(storeInfo.storeName).c_str());
             std::string jsonMsg = CloudSyncUtils::GetStoreErrorMessage(status);
-            HandleSyncError({ cloud, bundleName, database.name, ctx.syncId, status, jsonMsg, traceId });
+            HandleSyncError({ cloud, bundleName, database.name, ctx.syncId, status, jsonMsg, traceId,
+                info.triggerMode_ });
             info.SetError(status, jsonMsg);
             continue;
         }
@@ -420,7 +423,8 @@ void SyncManager::ProcessSchemaForSync(const SchemaMeta &schema, CloudInfo &clou
         if (!SyncConfig::FilterCloudEnabledTables(info.user_, bundleName, database.name, tables)) {
             HandleSyncError(
                 { cloud, bundleName, database.name, ctx.syncId, E_CLOUD_DISABLED,
-                    CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "tableDisable"), traceId });
+                    CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "tableDisable"), traceId,
+                    info.triggerMode_ });
             info.SetError(E_CLOUD_DISABLED,
                 CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "table disabled"));
             continue;
@@ -445,6 +449,8 @@ bool SyncManager::PrepareForCloudSync(SyncInfo &info, CloudInfo &cloud, CloudSyn
             cloud.user, info.bundleName_.c_str(), info.IsAutoSync());
         info.SetError(E_CLOUD_DISABLED,
             CloudSyncUtils::FormatErrorMsg(CloudSyncUtils::SCENE_CLOUD_DISABLED, "cloud sync info empty"));
+        CloudSyncStatAdapter::GetInstance().ReportStat(info.bundleName_, "",
+            CloudSyncStatAdapter::ConvertTriggerMode(info.triggerMode_), false, 0);
         return false;
     }
     traceIds = SyncManager::GetPrepareTraceId(info, cloud);
@@ -474,6 +480,10 @@ void SyncManager::HandleSyncValidationFailed(const SyncInfo &info, const CloudSy
                 });
         }
         SaveThermalState();
+    }
+    for (const auto &[queryKey, syncId] : cloudSyncInfos) {
+        CloudSyncStatAdapter::GetInstance().ReportStat(queryKey.bundleName, queryKey.storeId,
+            CloudSyncStatAdapter::ConvertTriggerMode(info.triggerMode_), false, 0);
     }
     BatchUpdateFinishState(cloudSyncInfos, code);
     BatchReport(info.user_, traceIds, SyncStage::END, code, "!IsValid");
@@ -524,6 +534,8 @@ void SyncManager::StartCloudSync(const DistributedData::SyncEvent &evt, const St
     auto user = evt.GetUser();
     auto &detail = details[SyncInfo::DEFAULT_ID];
     ReportSyncEvent(evt, BizState::BEGIN, E_OK);
+    SyncCallbackContext ctx = { storeInfo, evt.GetTriggerMode(), prepareTraceId, user,
+        std::chrono::steady_clock::now() };
     SyncParam syncParam = { evt.GetMode(), evt.GetWait(), evt.IsCompensation(), MODE_DEFAULT, prepareTraceId };
     syncParam.asyncDownloadAsset = meta.asyncDownloadAsset;
     bool isEnablePredicate = evt.GetEnablePredicate();
@@ -537,8 +549,7 @@ void SyncManager::StartCloudSync(const DistributedData::SyncEvent &evt, const St
     syncParam.assetDownloadOnDemand = meta.assetDownloadOnDemand;
 
     auto [status, dbCode] = store->Sync({ SyncInfo::DEFAULT_ID }, *(evt.GetQuery()),
-        evt.AutoRetry() ? RetryCallback(storeInfo, retryer, evt.GetTriggerMode(), prepareTraceId, user)
-                        : GetCallback(async, storeInfo, evt.GetTriggerMode(), prepareTraceId, user), syncParam);
+        evt.AutoRetry() ? RetryCallback(retryer, ctx) : GetCallback(async, ctx), syncParam);
     if (status != E_OK) {
         std::string jsonMsg = CloudSyncUtils::GetStoreErrorMessage(status);
         if (async) {
@@ -548,6 +559,11 @@ void SyncManager::StartCloudSync(const DistributedData::SyncEvent &evt, const St
         }
         UpdateFinishSyncInfo({ storeInfo.user, GetAccountId(storeInfo.user), storeInfo.bundleName,
             storeInfo.storeName }, storeInfo.syncId, CloudSyncUtils::ConvertValidGeneralCode(status), jsonMsg);
+        auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - ctx.startTime).count();
+        CloudSyncStatAdapter::GetInstance().ReportStat(storeInfo.bundleName, storeInfo.storeName,
+            CloudSyncStatAdapter::ConvertTriggerMode(evt.GetTriggerMode()), false,
+            static_cast<uint64_t>(std::max<int64_t>(0, latencyMs)));
         if (status != GeneralError::E_NOT_SUPPORT) {
             auto code = dbCode == 0 ? GenStore::CLOUD_ERR_OFFSET + status : dbCode;
             ReportSyncEvent(evt, BizState::END, code);
@@ -565,9 +581,7 @@ std::function<void(const Event &)> SyncManager::GetSyncHandler(Retryer retryer)
         GenDetails details;
         auto &detail = details[SyncInfo::DEFAULT_ID];
         detail.progress = GenProgress::SYNC_FINISH;
-        auto exCallback = [this, async, &details, &storeInfo, &prepareTraceId](int32_t code, const std::string &msg) {
-            return DoExceptionalCallback(async, details, storeInfo, {0, "", prepareTraceId, SyncStage::END, code, msg});
-        };
+        auto exCallback = GetExCallback(async, details, storeInfo, prepareTraceId, evt.GetTriggerMode());
         auto [hasMeta, meta] = GetMetaData(storeInfo);
         if (!hasMeta) {
             return exCallback(E_UNOPENED,
@@ -691,6 +705,8 @@ bool SyncManager::HandleRetryFinished(const SyncInfo &info, int32_t user, int32_
         "GetRetryer", BizState::END);
     SyncManager::Report({ user, info.bundleName_, prepareTraceId, SyncStage::END,
         dbCode == GenStore::DB_ERR_OFFSET ? 0 : dbCode, "GetRetryer finish" });
+    CloudSyncStatAdapter::GetInstance().ReportStat(info.bundleName_, "",
+        CloudSyncStatAdapter::ConvertTriggerMode(info.triggerMode_), false, 0);
     Report(FT_CALLBACK, info.bundleName_, static_cast<int32_t>(Fault::CSF_GS_CLOUD_SYNC),
         "code=" + std::to_string(code) + ",dbCode=" + std::to_string(static_cast<int32_t>(dbCode)));
     return true;
@@ -717,6 +733,8 @@ SyncManager::Retryer SyncManager::GetRetryer(int32_t times, const SyncInfo &sync
                 "GetRetryer", BizState::END);
             SyncManager::Report({ user, info.bundleName_, prepareTraceId, SyncStage::END,
                 dbCode == GenStore::DB_ERR_OFFSET ? 0 : dbCode, "GetRetryer continue" });
+            CloudSyncStatAdapter::GetInstance().ReportStat(info.bundleName_, "",
+                CloudSyncStatAdapter::ConvertTriggerMode(info.triggerMode_), false, 0);
             Report(FT_CALLBACK, info.bundleName_, static_cast<int32_t>(Fault::CSF_GS_CLOUD_SYNC),
                    "code=" + std::to_string(code) + ",dbCode=" + std::to_string(static_cast<int32_t>(dbCode)));
             return true;
@@ -1162,9 +1180,9 @@ void SyncManager::UpdateFinishSyncInfo(const QueryKey &queryKey, uint64_t syncId
 }
 
 std::function<void(const GenDetails &result)> SyncManager::GetCallback(const GenAsync &async,
-    const StoreInfo &storeInfo, int32_t triggerMode, const std::string &prepareTraceId, int32_t user)
+    const SyncCallbackContext &ctx)
 {
-    return [this, async, storeInfo, triggerMode, prepareTraceId, user](const GenDetails &result) {
+    return [this, async, ctx](const GenDetails &result) {
         if (async != nullptr) {
             async(ConvertGenDetailsCode(result));
         }
@@ -1179,22 +1197,29 @@ std::function<void(const GenDetails &result)> SyncManager::GetCallback(const Gen
         }
 
         int32_t dbCode = (result.begin()->second.dbCode == GenStore::DB_ERR_OFFSET) ? 0 : result.begin()->second.dbCode;
-        RadarReporter::Report({ storeInfo.bundleName.c_str(), CLOUD_SYNC, FINISH_SYNC, storeInfo.syncId, triggerMode,
-                                dbCode, result.begin()->second.changeCount },
+        int32_t code = result.begin()->second.code;
+        RadarReporter::Report({ ctx.storeInfo.bundleName.c_str(), CLOUD_SYNC, FINISH_SYNC, ctx.storeInfo.syncId,
+                                ctx.triggerMode, dbCode, result.begin()->second.changeCount },
             "GetCallback", BizState::END);
-        SyncManager::Report({ user, storeInfo.bundleName, prepareTraceId, SyncStage::END, dbCode, "GetCallback" });
+        SyncManager::Report({ ctx.user, ctx.storeInfo.bundleName, ctx.prepareTraceId, SyncStage::END, dbCode,
+            "GetCallback" });
+        auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - ctx.startTime).count();
+        CloudSyncStatAdapter::GetInstance().ReportStat(ctx.storeInfo.bundleName, ctx.storeInfo.storeName,
+            CloudSyncStatAdapter::ConvertTriggerMode(ctx.triggerMode), code == E_OK,
+            static_cast<uint64_t>(std::max<int64_t>(0, latencyMs)));
         if (dbCode != 0) {
-            Report(FT_CALLBACK, storeInfo.bundleName, static_cast<int32_t>(Fault::CSF_GS_CLOUD_SYNC),
+            Report(FT_CALLBACK, ctx.storeInfo.bundleName, static_cast<int32_t>(Fault::CSF_GS_CLOUD_SYNC),
                 "callback failed, dbCode=" + std::to_string(dbCode));
         }
-        auto id = GetAccountId(storeInfo.user);
+        auto id = GetAccountId(ctx.storeInfo.user);
         if (id.empty()) {
             ZLOGD("account id is empty");
             return;
         }
-        int32_t code = result.begin()->second.code;
         std::string msg = CloudSyncUtils::ResolveMessage(result.begin()->second.message, code);
-        UpdateFinishSyncInfo({ user, id, storeInfo.bundleName, storeInfo.storeName }, storeInfo.syncId, code, msg);
+        UpdateFinishSyncInfo({ ctx.user, id, ctx.storeInfo.bundleName, ctx.storeInfo.storeName },
+            ctx.storeInfo.syncId, code, msg);
     };
 }
 
@@ -1245,6 +1270,18 @@ std::vector<SchemaMeta> SyncManager::GetSchemaMeta(const CloudInfo &cloud, const
     return schemas;
 }
 
+std::function<void(int32_t, const std::string &)> SyncManager::GetExCallback(const GenAsync &async,
+    GenDetails details, StoreInfo storeInfo, std::string prepareTraceId, int32_t triggerMode)
+{
+    return [this, async, details = std::move(details), storeInfo = std::move(storeInfo),
+        prepareTraceId = std::move(prepareTraceId), triggerMode](int32_t code,
+        const std::string &msg) mutable {
+        CloudSyncStatAdapter::GetInstance().ReportStat(storeInfo.bundleName, storeInfo.storeName,
+            CloudSyncStatAdapter::ConvertTriggerMode(triggerMode), false, 0);
+        return DoExceptionalCallback(async, details, storeInfo, {0, "", prepareTraceId, SyncStage::END, code, msg});
+    };
+}
+
 void SyncManager::DoExceptionalCallback(const GenAsync &async, GenDetails &details, const StoreInfo &storeInfo,
     const ReportParam &param)
 {
@@ -1293,10 +1330,10 @@ bool SyncManager::InitDefaultUser(int32_t &user, const std::string &bundleName)
     return true;
 }
 
-std::function<void(const DistributedData::GenDetails &result)> SyncManager::RetryCallback(const StoreInfo &storeInfo,
-    Retryer retryer, int32_t triggerMode, const std::string &prepareTraceId, int32_t user)
+std::function<void(const DistributedData::GenDetails &result)> SyncManager::RetryCallback(Retryer retryer,
+    const SyncCallbackContext &ctx)
 {
-    return [this, retryer, storeInfo, triggerMode, prepareTraceId, user](const GenDetails &details) {
+    return [this, retryer, ctx](const GenDetails &details) {
         if (details.empty()) {
             ZLOGE("retry, details empty");
             return;
@@ -1304,19 +1341,25 @@ std::function<void(const DistributedData::GenDetails &result)> SyncManager::Retr
         int32_t code = details.begin()->second.code;
         int32_t dbCode = details.begin()->second.dbCode;
         if (details.begin()->second.progress == GenProgress::SYNC_FINISH) {
-            auto user = storeInfo.user;
-            QueryKey queryKey{ user, GetAccountId(user), storeInfo.bundleName, storeInfo.storeName };
+            auto user = ctx.storeInfo.user;
+            QueryKey queryKey{ user, GetAccountId(user), ctx.storeInfo.bundleName, ctx.storeInfo.storeName };
             std::string msg = CloudSyncUtils::ResolveMessage(details.begin()->second.message, code);
-            UpdateFinishSyncInfo(queryKey, storeInfo.syncId, code, msg);
+            UpdateFinishSyncInfo(queryKey, ctx.storeInfo.syncId, code, msg);
             if (code == E_OK) {
-                RadarReporter::Report({ storeInfo.bundleName.c_str(), CLOUD_SYNC, FINISH_SYNC, storeInfo.syncId,
-                                        triggerMode, code, details.begin()->second.changeCount },
+                RadarReporter::Report({ ctx.storeInfo.bundleName.c_str(), CLOUD_SYNC, FINISH_SYNC,
+                                        ctx.storeInfo.syncId, ctx.triggerMode, code,
+                                        details.begin()->second.changeCount },
                     "RetryCallback", BizState::END);
-                SyncManager::Report({ user, storeInfo.bundleName, prepareTraceId, SyncStage::END,
+                SyncManager::Report({ user, ctx.storeInfo.bundleName, ctx.prepareTraceId, SyncStage::END,
                     dbCode == GenStore::DB_ERR_OFFSET ? 0 : dbCode, "RetryCallback" });
+                auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - ctx.startTime).count();
+                CloudSyncStatAdapter::GetInstance().ReportStat(ctx.storeInfo.bundleName, ctx.storeInfo.storeName,
+                    CloudSyncStatAdapter::ConvertTriggerMode(ctx.triggerMode), true,
+                    static_cast<uint64_t>(std::max<int64_t>(0, latencyMs)));
             }
         }
-        retryer(GetInterval(code), code, dbCode, prepareTraceId, details.begin()->second.cloudAction);
+        retryer(GetInterval(code), code, dbCode, ctx.prepareTraceId, details.begin()->second.cloudAction);
     };
 }
 
@@ -1606,6 +1649,8 @@ int32_t SyncManager::SetCloudConflictHandler(const AutoCache::Store &store)
 
 void SyncManager::HandleSyncError(const ErrorContext &context)
 {
+    CloudSyncStatAdapter::GetInstance().ReportStat(context.bundleName, context.dbName,
+        CloudSyncStatAdapter::ConvertTriggerMode(context.triggerMode), false, 0);
     UpdateFinishSyncInfo({ context.cloud.user, context.cloud.id, context.bundleName, context.dbName }, context.syncId,
         context.errorCode, context.reason);
     SyncManager::Report(
@@ -1735,7 +1780,7 @@ void SyncManager::ResumeThermalStoppedSync()
             for (const auto &storeId : stores) {
                 ZLOGI("thermal resume sync, user:%{public}d, bundleName:%{public}s, storeId:%{public}s",
                     user, bundleName.c_str(), Anonymous::Change(storeId).c_str());
-                DoCloudSync(SyncInfo(user, bundleName, storeId, {}, MODE_ONLINE));
+                DoCloudSync(SyncInfo(user, bundleName, storeId, {}, MODE_THERMAL));
             }
         }
         return false;
